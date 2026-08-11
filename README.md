@@ -12,10 +12,9 @@ radio/UART boundary has not yet been fixed for the Edge Router.
 
 ```text
 agopher News on Mac
-  -> signed HTTPS/HTTP webhook over Tailscale
-RPi gopher-lora-edge
-  -> verify HMAC, timestamp, idempotency key
-  -> fetch Gopher /news/now and verify SHA-256 revision
+  -> empty POST trigger over Tailscale
+RPi Edge daemon
+  -> fetch Gopher /news/now and compare SHA-256 revision
   -> queue GA + one GH per headline in SQLite
 radio adapter
   -> wrap each frame as R|E00|pktid|3|...
@@ -39,6 +38,33 @@ Raw selector request:
 ```
 
 The endpoint is tailnet-only. Do not enable Tailscale Funnel.
+
+## Deployed Edge trigger
+
+The current 02-Pi daemon accepts an unauthenticated, empty POST and then fetches
+the Gopher endpoint itself:
+
+```text
+POST http://02-pizeroatoffice.tail1112bc.ts.net:8080/gopher_update
+Content-Length: 0
+```
+
+Normal call:
+
+```bash
+curl -X POST --data '' \
+  http://02-pizeroatoffice.tail1112bc.ts.net:8080/gopher_update
+```
+
+The daemon skips radio broadcast when the fetched SHA-256 revision is unchanged.
+Manual forced rebroadcast only:
+
+```bash
+curl -X POST --data '' \
+  'http://02-pizeroatoffice.tail1112bc.ts.net:8080/gopher_update?force=1'
+```
+
+Do not add `force=1` to the scheduled publisher.
 
 ## Run tests
 
@@ -111,6 +137,17 @@ AGOPHER_EDGE_WEBHOOK_SECRET_FILE=/path/to/webhook.secret
 The sender only enqueues a webhook when `/news/now` has a new SHA-256 revision.
 Delivery is retried from its SQLite outbox and uses an idempotency key.
 
+For the deployed trigger-only daemon, use:
+
+```text
+AGOPHER_EDGE_WEBHOOK_URL=http://02-pizeroatoffice.tail1112bc.ts.net:8080/gopher_update
+AGOPHER_EDGE_WEBHOOK_MODE=trigger
+```
+
+The sender keeps revision-level idempotency in its own SQLite outbox even though
+the trigger request has no body. The Edge independently suppresses an unchanged
+revision.
+
 ## Scope
 
 Implemented:
@@ -118,7 +155,8 @@ Implemented:
 - compact `GA` and `GH` encoding with a 60-byte inner-frame limit;
 - UTF-8-safe title truncation and emoji removal;
 - Gopher TCP client and Gophermap parser;
-- HMAC-SHA256 signed webhook with timestamp and idempotency;
+- empty trigger publisher for the deployed Edge daemon;
+- optional HMAC-SHA256 signed webhook with timestamp and idempotency;
 - upstream revision verification;
 - SQLite event and radio outboxes;
 - systemd deployment example.
@@ -131,4 +169,3 @@ Not yet hardware-bound:
 - true routed unicast. Current destination semantics still ride controlled flood.
 
 See [PROTOCOL.md](PROTOCOL.md) and [SECURITY.md](SECURITY.md).
-

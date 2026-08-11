@@ -9,6 +9,22 @@ from typing import Any
 from .webhook import canonical_json, signed_headers
 
 
+def publish_trigger(url: str, *, force: bool = False, timeout: float = 12.0) -> int:
+    """POST an empty trigger to an Edge daemon that fetches Gopher itself."""
+    if force:
+        separator = "&" if "?" in url else "?"
+        url = f"{url}{separator}force=1"
+    request = urllib.request.Request(
+        url,
+        data=b"",
+        method="POST",
+        headers={"User-Agent": "gopher-over-lora/0.1"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read(65_537)
+        return int(response.status)
+
+
 def publish_event(url: str, secret: bytes, event: dict[str, Any], *, timeout: float = 12.0) -> dict[str, Any]:
     if len(secret) < 32:
         raise ValueError("webhook secret must be at least 32 bytes")
@@ -29,4 +45,3 @@ def publish_event(url: str, secret: bytes, event: dict[str, Any], *, timeout: fl
         if not isinstance(result, dict) or not result.get("ok"):
             raise ValueError("webhook receiver did not confirm ok")
         return result
-

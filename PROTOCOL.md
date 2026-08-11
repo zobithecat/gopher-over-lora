@@ -17,7 +17,24 @@ R|<src>|<pktid>|<ttl>|<application-frame>
 - application frame target: at most 60 UTF-8 bytes
 - PHY CRC remains off, so later document chunks require application CRC
 
-## Revision webhook
+## Deployed revision trigger
+
+The production Edge notification is intentionally minimal:
+
+```text
+POST http://02-pizeroatoffice.tail1112bc.ts.net:8080/gopher_update
+Content-Length: 0
+```
+
+The Edge fetches `/news/now`, hashes the exact Gopher payload, and compares it to
+its stored revision. It queues `GA/GH` only when the revision changes. The
+publisher must not use `?force=1`; that query is reserved for an operator's
+manual same-revision rebroadcast.
+
+Authentication is provided only by tailnet reachability in this deployed mode.
+Use a Tailscale ACL restricting port 8080 to the agopher Mac.
+
+## Optional signed revision webhook
 
 Event type: `gopher.revision.updated`
 
@@ -140,4 +157,3 @@ claimed as implemented by this repository version.
 The webhook is a low-latency trigger, not the sole source of truth. The Edge
 Router should still reconcile the Gopher endpoint periodically and after boot.
 This catches lost webhooks and allows recovery while the sender is unavailable.
-
