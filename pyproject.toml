@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gopher-over-lora"
+version = "0.1.0"
+description = "Reference Gopher-over-LoRa GA/GH protocol and signed edge webhook receiver"
+requires-python = ">=3.11"
+license = {text = "Proprietary"}
+authors = [{name = "Seonggeun Yoo"}]
+dependencies = []
+
+[project.scripts]
+gopher-lora-edge = "gopher_lora.edge_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+

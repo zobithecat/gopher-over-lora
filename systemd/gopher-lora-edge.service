@@ -1,0 +1,22 @@
+[Unit]
+Description=Gopher-over-LoRa signed edge webhook receiver
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gopher-lora
+Group=gopher-lora
+EnvironmentFile=/etc/gopher-lora/edge.env
+ExecStart=/opt/gopher-over-lora/.venv/bin/gopher-lora-edge
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/gopher-lora
+
+[Install]
+WantedBy=multi-user.target
+
