@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>업링크 용량 — 경합 vs 스케줄 슬롯</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-1:      #fcfcfb;
+    --surface-2:      #f3f3f1;
+    --text-primary:   #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted:     #78776f;
+    --grid:           #e3e3df;
+    --series-1:       #2a78d6;
+    --series-2:       #eb6834;
+    --series-3:       #1baf7a;
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", sans-serif;
+    background: var(--surface-1);
+    color: var(--text-primary);
+    padding: 28px 30px 34px;
+    max-width: 860px;
+    margin: 0 auto;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --surface-1: #1a1a19; --surface-2: #242423;
+      --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #9a998f;
+      --grid: #333331;
+      --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --surface-1: #1a1a19; --surface-2: #242423;
+    --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #9a998f;
+    --grid: #333331;
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+  }
+  body { margin:0; background:#fcfcfb; }
+  @media (prefers-color-scheme: dark){ body{ background:#1a1a19; } }
+  h1 { font-size: 19px; margin: 0 0 4px; letter-spacing:-0.01em; }
+  .sub { font-size: 13px; color: var(--text-secondary); margin: 0 0 22px; line-height:1.55; }
+  .hero { display:flex; gap:10px; margin: 0 0 24px; flex-wrap:wrap; }
+  .tile { flex:1 1 150px; background:var(--surface-2); border-radius:10px; padding:13px 15px; }
+  .tile .lab { font-size:11.5px; color:var(--text-muted); margin-bottom:5px; letter-spacing:0.01em;}
+  .tile .val { font-size:25px; font-weight:650; letter-spacing:-0.02em; line-height:1.1; }
+  .tile .note{ font-size:11.5px; color:var(--text-secondary); margin-top:4px; }
+  .legend { display:flex; gap:18px; font-size:12.5px; color:var(--text-secondary); margin:2px 0 6px 52px; flex-wrap:wrap;}
+  .legend span { display:inline-flex; align-items:center; gap:6px; }
+  .sw { width:11px; height:11px; border-radius:3px; display:inline-block; }
+  table { border-collapse:collapse; width:100%; font-size:12.5px; margin-top:20px; }
+  th,td { text-align:right; padding:6px 9px; border-bottom:1px solid var(--grid); color:var(--text-secondary); font-variant-numeric:tabular-nums;}
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--text-muted); font-weight:600; font-size:11.5px; }
+  .foot { font-size:11.5px; color:var(--text-muted); margin-top:16px; line-height:1.6; }
+  .tt { position:fixed; pointer-events:none; background:var(--surface-2); border:1px solid var(--grid);
+        border-radius:7px; padding:7px 10px; font-size:12px; opacity:0; transition:opacity .1s;
+        box-shadow:0 3px 12px rgba(0,0,0,.13); color:var(--text-primary); white-space:nowrap; z-index:9;}
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <h1>재난 동시발생 시 전 노드 상태 업링크 완료 시간</h1>
+  <p class="sub">
+    모든 노드가 동시에 상태를 올리는 최악 조건(상관 트래픽). LoRa SF9 / BW125 / CR4:6, 슬롯 280 ms<br>
+    (envelope 19 B + 상태 14 B). 경합 방식은 이진지수 백오프, 시행 3,000회.
+  </p>
+
+  <div class="hero">
+    <div class="tile">
+      <div class="lab">20노드 · 스케줄 슬롯</div>
+      <div class="val" style="color:var(--series-1)">5.6초</div>
+      <div class="note">결정적 — 편차 없음</div>
+    </div>
+    <div class="tile">
+      <div class="lab">20노드 · 경합 95 %tile</div>
+      <div class="val" style="color:var(--series-2)">56.5초</div>
+      <div class="note">10.1배 · 꼬리가 길다</div>
+    </div>
+    <div class="tile">
+      <div class="lab">경합 방식 99 % 성공률 한계</div>
+      <div class="val" style="color:var(--series-2)">4회/시간</div>
+      <div class="note">20노드 기준 노드당 상한</div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span><i class="sw" style="background:var(--series-1)"></i>스케줄 슬롯</span>
+    <span><i class="sw" style="background:var(--series-3)"></i>경합 · 중앙값</span>
+    <span><i class="sw" style="background:var(--series-2)"></i>경합 · 95 %tile</span>
+  </div>
+  <svg id="chart" viewBox="0 0 820 360" width="100%" role="img"
+       aria-label="노드 수에 따른 업링크 완료 시간. 스케줄 슬롯은 선형 증가, 경합 방식은 10배 이상 느리다."></svg>
+
+  <table>
+    <caption style="text-align:left;font-size:12px;color:var(--text-muted);padding-bottom:7px">데이터 표</caption>
+    <thead><tr><th>노드 수</th><th>스케줄 슬롯</th><th>경합 중앙값</th><th>경합 95 %tile</th><th>배수 (95 %)</th></tr></thead>
+    <tbody id="tb"></tbody>
+  </table>
+
+  <p class="foot">
+    경합 방식의 95 %tile은 <strong>생명안전 규격이 실제로 만족해야 하는 값</strong>이다. 평균이 아니라 꼬리가 사람을 죽인다.<br>
+    스케줄 슬롯은 다운링크 비콘에서 파생되므로, 외부 고출력 송신기가 에지 라우터를 대체해도 동일하게 동작한다.
+  </p>
+</div>
+
+<div class="tt" id="tt"></div>
+<script>
+const DATA = [
+  {n:10,  sched:2.8,  med:12.0, p95:26.3},
+  {n:20,  sched:5.6,  med:29.1, p95:56.5},
+  {n:50,  sched:14.0, med:102.6,p95:187.0},
+  {n:100, sched:28.0, med:256.9,p95:389.1},
+  {n:200, sched:55.9, med:454.0,p95:583.4},
+];
+const W=820,H=360, M={t:18,r:96,b:44,l:52};
+const iw=W-M.l-M.r, ih=H-M.t-M.b;
+const xs=[10,20,50,100,200];
+const X=i=>M.l+iw*i/(xs.length-1);
+const ymin=1, ymax=1000;
+const Y=v=>M.t+ih*(1-(Math.log10(v)-Math.log10(ymin))/(Math.log10(ymax)-Math.log10(ymin)));
+const SER=[
+  {k:'sched',c:'var(--series-1)',lab:'스케줄 슬롯'},
+  {k:'med',  c:'var(--series-3)',lab:'경합 중앙값'},
+  {k:'p95',  c:'var(--series-2)',lab:'경합 95 %tile'},
+];
+let s='';
+[1,10,100,1000].forEach(v=>{
+  s+=`<line x1="${M.l}" y1="${Y(v)}" x2="${M.l+iw}" y2="${Y(v)}" stroke="var(--grid)" stroke-width="1"/>`;
+  s+=`<text x="${M.l-9}" y="${Y(v)+4}" text-anchor="end" font-size="11.5" fill="var(--text-muted)">${v<60?v+'초':(v/60)+'분'}</text>`;
+});
+xs.forEach((n,i)=>{
+  s+=`<text x="${X(i)}" y="${M.t+ih+22}" text-anchor="middle" font-size="12" fill="var(--text-secondary)">${n}</text>`;
+});
+s+=`<text x="${M.l+iw/2}" y="${H-6}" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">노드 수</text>`;
+SER.forEach(se=>{
+  const d=DATA.map((r,i)=>`${i?'L':'M'}${X(i)},${Y(r[se.k])}`).join(' ');
+  s+=`<path d="${d}" fill="none" stroke="${se.c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+  DATA.forEach((r,i)=>{
+    s+=`<circle cx="${X(i)}" cy="${Y(r[se.k])}" r="4.5" fill="${se.c}" stroke="var(--surface-1)" stroke-width="2"/>`;
+  });
+  const last=DATA[DATA.length-1];
+  s+=`<text x="${M.l+iw+11}" y="${Y(last[se.k])+4}" font-size="12" font-weight="600" fill="${se.c}">${se.lab}</text>`;
+  s+=`<text x="${M.l+iw+11}" y="${Y(last[se.k])+19}" font-size="11" fill="var(--text-muted)">${last[se.k]<60?last[se.k].toFixed(0)+'초':(last[se.k]/60).toFixed(1)+'분'}</text>`;
+});
+DATA.forEach((r,i)=>{
+  s+=`<rect x="${X(i)-24}" y="${M.t}" width="48" height="${ih}" fill="transparent" data-i="${i}" style="cursor:crosshair"/>`;
+});
+document.getElementById('chart').innerHTML=s;
+
+const tt=document.getElementById('tt');
+document.getElementById('chart').addEventListener('mousemove',e=>{
+  const t=e.target.dataset && e.target.dataset.i;
+  if(t===undefined){tt.style.opacity=0;return;}
+  const r=DATA[+t];
+  tt.innerHTML=`<b>${r.n}노드</b><br>스케줄 ${r.sched}초<br>경합 중앙값 ${r.med}초<br>경합 95% ${r.p95}초`;
+  tt.style.left=(e.clientX+14)+'px'; tt.style.top=(e.clientY+12)+'px'; tt.style.opacity=1;
+});
+document.getElementById('chart').addEventListener('mouseleave',()=>tt.style.opacity=0);
+
+document.getElementById('tb').innerHTML=DATA.map(r=>
+  `<tr><td>${r.n}</td><td>${r.sched.toFixed(1)}초</td><td>${r.med.toFixed(1)}초</td><td>${r.p95.toFixed(1)}초</td><td>${(r.p95/r.sched).toFixed(1)}배</td></tr>`
+).join('');
+</script>
+</body>
+</html>
