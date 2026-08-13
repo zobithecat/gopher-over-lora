@@ -9,8 +9,12 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.7** — _2026-08-12 (Fan control `!FAN`/`!FS` — 12V PWM fan
-controllers driven by L1 broadcasts)._
+**Protocol version: v1.8** — _2026-08-13 (Delivery release: `!AL` alerts go live,
+`!GA` gains a monotonic `seq`, `!GR`/`!GN` selective repair, airtime-honest pacing,
+hop-adaptive reply ttl, deterministic reply slots, regulatory profiles)._
+
+Design decisions above this spec live in [`DOCTRINE.md`](DOCTRINE.md) (D1–D5); the
+disposition of every audit finding is in [`06-v1.8-plan.md`](06-v1.8-plan.md).
 
 Versioning: **major** = incompatible on-air change (envelope or PHY flag-day —
 every node must be reflashed together); **minor** = backward-compatible addition
@@ -67,6 +71,20 @@ DX-LR02 `LEVEL = 12 − SF` (`L0=SF12 … L5=SF7`), so **SF9 = LEVEL 3**. The pa
 auto-sets it via `AT+LEVEL` on boot (NVS-guarded). ToA ≈ **200 ms** for a ~20 B
 packet at SF9 (preamble-dominated).
 
+### Regulatory profiles (v1.8)
+
+The table above is the **experiment** profile. Deployment uses the **legal** one.
+
+| profile | use | channel | EIRP (incl. antenna gain) | LBT |
+|---------|-----|---------|---------------------------|-----|
+| **legal** — default for anything deployed | field trials, outdoors, unattended | 922.1 MHz (standard KR920 plan; confirm the DX-LR02 channel map first) | **≤ 14 dBm** | **every TX**, non-persistent CAD |
+| experiment | short indoor bench work | 922.0 MHz | current `RF_TX_DBM` | every TX, CAD recommended |
+
+`+22 dBm` exceeds the KR920 end-device limit, and CAD currently guards relay
+forwards only — originating TX calls `transmit()` directly. Both are corrected by
+the legal profile. **Regulation outranks doctrine**: no outdoor, high-power or
+continuous operation on the experiment profile.
+
 ---
 
 ## 3. Node id / addressing
@@ -101,6 +119,19 @@ R|<src>|<pktid>|<ttl>|<original-line>
 copied byte-for-byte. `(src, pktid)` is the global **dedup key**. pktids within one
 message are consecutive (`[SOF]`=n, chunk=n+1…, `[EOF]`=n+k).
 
+**Validation (v1.8).** A received frame is discarded as corrupt unless
+
+```
+ttl ≤ RELAY_TTL_MESH                 # a one-character hit turns "3" into "83"
+src matches [A-Z][0-9A-F]{2}         # exactly 3 chars
+```
+
+Without the ttl bound a corrupted hop count floods the mesh until dedup happens to
+stop it — accidental defence, not designed defence. This is **grammar validation,
+not a checksum**: per-frame integrity belongs to the PHY CRC (DOCTRINE D2), which
+stays off until the DX-LR02 retires. Damage *inside* a frame is therefore
+undetected today; document content is covered end-to-end by `!GR` (§5) instead.
+
 ---
 
 ## 5. Message classes & types  (the `<original-line>`)
@@ -128,17 +159,19 @@ doesn't know a new system type simply never shows it.
 ```
 !CS\t<id>\tifft=<m>\tps=<m>\trtt=<m>      ← CS distance report (anchor broadcast)
 !SYS\tCSRATE\t<connected_s>\t<gap_s>      ← fleet command (was: bare "SYS CSRATE …")
-!GA\t<rev>\t<count>\t<digest>             ← news announce (v1.4, live — see below)
+!GA\t<rev>\t<count>\t<digest>\t<seq>       ← news announce (v1.4; +seq v1.8 — see below)
 !GH\t<rev>\t<art_id>\t<title>             ← news headline (v1.4, live — see below)
 !GL\t<have_rev>                           ← headline menu request (v1.6, live — see below)
 !GQ\t<art_id>                             ← article body request (v1.5, live — see below)
+!GR\t<art_id>\t<n>\t<crc>                 ← article reply header (v1.8, live — see below)
 !GD\t<art_id>\t<i>\t<n>\t<chunk>          ← article body chunk   (v1.5, live — see below)
+!GN\t<art_id>\t<bitmap>                   ← missing-chunk repair (v1.8, live — see below)
+!AL\t<alert_id>\t<mtype>\t<sev>\t<area>\t<exp>\t<ref>\t<keyid>\t<text>
+                                          ← disaster alert (v1.8, live — see below)
 !FAN\t<target>\t<cmd>[\t<arg>]            ← fan control command (v1.7, live — see below)
 !FS\t<id>\t<duty>\t<rpm>                  ← fan status report   (v1.7, live — see below)
-!AL\t…                                    ← reserved: disaster alert (unsolicited,
-                                            repeated, preempts document streams)
 !SR\t…                                    ← reserved: situation report uplink
-                                            (small nodes → edge router, backoff)
+                                            (small nodes → edge router, slotted; v1.9)
 ```
 
 ### News headline service — `!GA` / `!GH`  (v1.4, live)
@@ -170,6 +203,24 @@ each line ≤ 60 UTF-8 bytes.
 
 Reference sender: `BLE_6_lora_combo/edge-router/edged.py` (`gopher_frames`) —
 the de-facto wire truth for these two frames.
+
+#### Revision ordering — `seq`  (v1.8)
+
+`rev` is a crc32: it identifies a menu but **carries no order**, so "a different
+rev wins" cannot tell new from old. A single `!GH` from a superseded revision,
+arriving late by a relay path after the dedup ring has forgotten it, used to wipe
+the current inbox. `!GA` therefore carries a 4th field:
+
+- `seq` — base36 **monotonic counter**, issued by the router and **persisted across
+  its reboots**. Receivers replace their revision **only when `seq` is greater**;
+  equal is idempotent, smaller is ignored.
+- **`!GH` alone can no longer switch revisions.** A headline for an unknown rev is
+  parked in a small hold buffer (≥ 8 entries recommended) and applied when that
+  revision's `!GA` arrives. Headlines for a superseded rev are dropped.
+- Backward compatible: a v1.7 receiver reads `rev`/`count` and ignores the extra
+  field — minor bump. (The field is deliberately **not** added to `!GH`, whose
+  `title` is the last field and may contain tabs; anything appended there would
+  surface as garbage in old receivers' headline text.)
 
 ### Headline menu request — `!GL`  (v1.6, live)
 
@@ -226,6 +277,56 @@ costs the whole mesh its airtime. Fetches are on-demand and rare, so this is
 acceptable for now; a later version can unicast the body (AAODV) once
 point-to-point routing lands. `!GD` is the concrete form of the reserved
 "Gopher article stream".
+
+### Article repair — `!GR` / `!GN`  (v1.8, live)
+
+`!GQ` used to be answered by `!GD` chunks alone: a receiver could not tell a
+finished document from a truncated one, and a single missing chunk cost a **full
+re-request** — the loss → re-request → more loss feedback loop.
+
+| frame | fields | encoding |
+|-------|--------|----------|
+| `!GR\t<art_id>\t<n>\t<crc>` | reply header, sent **before** the `!GD` chunks | `n` = total chunks (base36); `crc` = crc32 of the reassembled body (base36). ttl mirrors the `!GD` stream. |
+| `!GN\t<art_id>\t<bitmap>` | repair request, endpoint → router | `bitmap` = base36 of the received-chunk bit set (LSB = chunk 0). The router re-sends **only** the clear bits. ttl=3. |
+
+- The `crc` is an **end-to-end document check**, not a per-frame one: verify after
+  reassembly. A mismatch means the bytes are wrong rather than missing, so restart
+  with `!GQ` instead of `!GN`.
+- Send `!GN` after the stream has been idle for ≥ 3 × ToA of the last `!GD`, with a
+  guard of ≥ 8 s and the slot rule of §8. Re-request the whole article only when
+  `!GN` twice fails to close the gap.
+
+### Disaster alert — `!AL`  (v1.8, live)
+
+The channel this protocol exists for. `!AL` is **unsolicited, repeated, and
+preempts document streams**.
+
+```
+!AL\t<alert_id>\t<mtype>\t<sev>\t<area>\t<exp>\t<ref>\t<keyid>\t<text>
+```
+
+| field | meaning |
+|-------|---------|
+| `alert_id` | base36, issued by the router (same counter discipline as `!GA` `seq`) |
+| `mtype` | `A` = alarm · `U` = update · `C` = cancel |
+| `sev` | 0–9. Drives UI強도 and queue priority |
+| `area` | floor/zone code; `0` = whole building |
+| `exp` | expiry in **minutes from transmission**; receivers clear the alert automatically when it passes |
+| `ref` | the `alert_id` this updates or cancels, `-` if none |
+| `keyid` | **reserved** (DOCTRINE D5). Always `-` today; becomes the signing-key selector when the badge layer lands, so adding signatures later costs no wire change |
+| `text` | one-line instruction. **Last field** (may contain tabs), UTF-8, whatever the 60 B line leaves — roughly 10 Korean characters |
+
+- **An alert is a one-line siren.** Detail (evacuation maps, procedures) belongs to
+  the news plane (`!GH`/`!GD`); `!AL` says what to do *now*. "3층화재 서쪽계단 대피"
+  fits the budget.
+- **Repeat 3×** at ttl=3, each repeat a fresh `pktid` with the slot jitter of §8.
+  This is what the ≥ 99 % delivery target is measured against.
+- **Preemption**: `!AL` takes the head of every send queue. An in-flight `!GD`
+  stream **pauses**, resumes after the repeats finish, and the receiver closes the
+  resulting gap with `!GN` — no restart.
+- `mtype=C` cancels only its `ref`. Cancels are **unauthenticated today** (D5); the
+  risk is recorded in §13, and the badge layer will add "an unsigned cancel may
+  never clear a signed alert".
 
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
@@ -302,6 +403,16 @@ A user chunk that would begin with a literal `!` is sent as `!!…`; the receive
 strips one `!` from a chunk starting with `!!` **inside an open frame**. (A
 single-`!` line is always L1, even mid-frame.)
 
+**Budget the escape at chunk time (v1.8).** The extra `!` must be reserved *while*
+splitting, i.e. a chunk that will be escaped is cut at **59 B**. Applying the escape
+after a 60 B split produces a 61 B line and breaks the ≤ 60 B invariant.
+
+**Class checks must not run ahead of frame accumulation (v1.8).** L0 (`PING`/`PONG`)
+and the bare-system grandfather patterns (`CS ifft=`, `SYS `) are matched **after**
+the open-frame check, otherwise a user chunk that happens to start with one of those
+prefixes is silently eaten mid-message. Deleting the grandfather list (migration
+step 3 below) removes half the hazard outright.
+
 ### Types
 
 | class | type | format | ttl |
@@ -326,17 +437,20 @@ blocking AT query — that used to drop the BLE keyboard).
 
 ### Implementation status — what each node does *today*
 
-| node | L0/L1/L2 classes | headlines `!GA`/`!GH` | article `!GQ`/`!GD` | menu request `!GL` |
-|------|------------------|-----------------------|---------------------|--------------------|
-| `TFF` T-Deck | yes | yes — News app list + chime | yes — select a headline | yes — Refresh, and once on opening an empty inbox |
-| `P00` pager | yes | yes — announce/headline callbacks | not yet | not yet |
-| `P10` edge router | sender side | broadcasts them | answers `!GQ` | **not yet — `!GL` is ignored** |
-| `RAA`/`RBB` relays | payload stays opaque: they forward by `ttl`, never parse it | | | |
-| `F00` fan controller | L0/L1 (no L2 chat) | drops | drops | — consumes `!FAN`, emits `!FS` (v1.7) |
+Read **TX** and **RX** separately: a frame is only live end to end when a sender and
+a receiver both implement it.
 
-Pager support lives in `pager-lora-qwerty/lora.cpp` (that tree carries uncommitted
-work in progress). Until the router implements `!GL`, a T-Deck Refresh transmits
-but nothing answers — v1.5 routers drop the unknown type silently, as intended.
+| node | classes | `!GA`/`!GH` | `!GL` | `!GQ`→`!GR`/`!GD`/`!GN` | `!AL` |
+|------|---------|-------------|-------|--------------------------|-------|
+| `TFF` T-Deck | L0/L1/L2 | **RX** — News list, chime, TTS read-out | **TX** — Refresh + once on an empty inbox | **TX** request · **RX** stream (v1.8: repair) | **RX** — hijack + chime + speech |
+| `P00` pager | L0/L1/L2 | **RX** — announce/headline callbacks | — | — | planned |
+| `P10` edge router | sender side | **TX** — broadcasts the menu | **RX** (v1.8 WP2) | **TX** — serves the stream | **TX** — issues alerts |
+| `RAA`/`RBB` relays | payload opaque — forwarded by `ttl`, never parsed | | | | |
+| `F00` fan controller | L0/L1 (no L2 chat) | drops | drops | drops | consumes `!FAN`, emits `!FS` |
+
+Pager support lives in `pager-lora-qwerty/lora.cpp`. Anything marked WP2 is specified
+here and awaiting the router; endpoints keep transmitting meanwhile because unknown
+types drop silently, as intended.
 
 ### Migration
 
@@ -374,11 +488,24 @@ if ttl > 1:                  forward(ttl-1)  # after LBT (§8)
 
 ## 7. Dedup
 
-Ring buffer of the last **48** `(src,pktid)` keys (`RELAY_SEEN_N`), keyed by
-FNV-1a hash. Every node — relays **and** endpoints — dedups. This alone kills
-loops (a hop preserves `src`+`pktid`, so a node drops its own echo and the
-direct-plus-relayed duplicate copies of one packet). TTL is still needed to keep
-HB local and bound flooding.
+Ring buffer of the last `(src,pktid)` keys (`RELAY_SEEN_N`), keyed by FNV-1a hash.
+Every node — relays **and** endpoints — dedups. This alone kills loops (a hop
+preserves `src`+`pktid`, so a node drops its own echo and the direct-plus-relayed
+duplicate copies of one packet). TTL is still needed to keep HB local and bound
+flooding.
+
+**Sizing (v1.8).** The historical 48 was justified by SF12 traffic and is now too
+small: one article is up to 34 keys and a menu rebroadcast is `count+1` more, so a
+single fetch-plus-refresh wraps the ring. Past the wrap a late relayed copy reads as
+new — the relay forwards the same packet twice, chat chunks duplicate inside a
+message, and a superseded `!GH` can resurface. Required minimum:
+
+| node | `RELAY_SEEN_N` |
+|------|----------------|
+| relays and routers (forwarders) | **≥ 256** |
+| leaf endpoints | ≥ 128 |
+
+1 KB of RAM on an ESP32-S3; the linear scan is irrelevant next to a ≥ 200 ms packet.
 
 ---
 
@@ -404,6 +531,44 @@ reasons an immediate reply failed (both → **100 % Range loss with any relay up
 Waiting ~4× ToA lets the relay(s) finish forwarding → the direct PONG lands on a
 clear channel and the now-idle relay can also relay it (hops=1).
 
+**Stream pacing must be airtime-honest (v1.8).** The interval between packets of a
+multi-packet stream is
+
+```
+gap ≥ 3 × ToA(actual frame, envelope included) × 1.3
+```
+
+The old "≈1.5 s" for `!GD` was computed from the 60 B payload and ignored the ~19 B
+envelope: a real 79 B frame is 525 ms, so ttl=3 costs 1 576 ms — **more than the gap
+itself**, i.e. the stream asked for 105 % of the channel. The ×1.3 headroom is not
+slack: it is the reservation that lets `!AL` and L0 traffic through a running stream.
+
+**Reply ttl is hop-adaptive (v1.8).** A router answering `!GQ`/`!GL` derives the
+requester's distance from the ttl the request arrived with:
+
+```
+hops      = RELAY_TTL_MESH − ttl_arrived
+reply_ttl = hops + 1
+```
+
+A directly reachable requester is served at ttl=1 — one third of the airtime — while
+a 2-hop requester still gets ttl=3. Flat ttl=1 would be cheaper still but breaks the
+service: the request travels 3 hops and the reply would never come back.
+
+**Deferred replies use deterministic slots (v1.8).** Every reply that many nodes may
+send at once (`!FS` to a `*` GET, `!GN`, later `!SR`) uses
+
+```
+delay = hold + slot × ToA_rx + jitter
+  hold   = 4 × ToA_rx                    # ToA of the RECEIVED packet
+  slot   = FNV1a(node_id) mod N          # N: !FS = 8, !GN = 16, !SR = 64
+  jitter = random(0 … ToA_rx / 2)
+```
+
+Pure random jitter collapses as soon as three nodes share a window; hashing the node
+id gives each node its own slot, so a fleet-wide query does not turn into a pile-up.
+**"4 × ToA" always means the ToA of the packet just received**, never of the reply.
+
 **Relay LBT (listen-before-talk).** `scanChannel()` (CAD) before every forward;
 transmit only on `RADIOLIB_CHANNEL_FREE`; short backoff + re-listen. **Do NOT** add
 a pre-forward *hold* on the relay — it makes the relay deaf during a burst and
@@ -415,9 +580,19 @@ drops the sender's next chunk (tried, reverted).
 
 CRC is **off**, so a collided/garbled packet is **not** rejected by the PHY. All
 real traffic is `R|`-wrapped, therefore any received line that is **not** a valid
-`R|` frame = corruption and is **dropped** in `*_rx_dispatch` (else a mangled
-relayed copy pollutes the `[SOF]..[EOF]` frame). The T-Deck also runs a short RX
-drain loop for SF9 bursts.
+`R|` frame is **dropped** in `*_rx_dispatch` (else a mangled relayed copy pollutes
+the `[SOF]..[EOF]` frame), and since v1.8 the ttl/src grammar check of §4 rejects a
+further class of damage. The T-Deck also runs a short RX drain loop for SF9 bursts.
+
+**What this does *not* catch.** The `R|` magic is two bytes and LoRa damage is
+typically a symbol burst in the middle of a packet, so **a frame with an intact head
+and a corrupted middle passes as valid**. A damaged `pktid` changes dedup identity;
+damaged L2 chunk text is appended to a chat message unnoticed. Frame-level integrity
+is deliberately left to the PHY CRC (DOCTRINE D2) rather than re-implemented in the
+application layer; it is switched on in v2.0 with the DX-LR02's retirement, and the
+deadline is **before mask leaves ship in volume** — a PHY flag-day is impossible once
+hundreds of nodes are deployed. Until then, `!GR`'s document crc32 (§5) is the
+integrity guarantee that actually matters for content.
 
 ---
 
@@ -433,6 +608,9 @@ reply. It is **relay-aware**:
   one when the direct link is up (shortest path arrives first), else the best
   relayed copy.
 - **Hops** = `RELAY_TTL_MESH − ttl` of the received PONG → `0 = direct`, `1`, `2`.
+  This **assumes the origin sent at `RELAY_TTL_MESH`**. For a type originated at
+  ttl=1 the arithmetic is meaningless (a direct packet reads as 2 hops); HB is
+  special-cased, and any future ttl=1 type must report hops as unknown.
   The reply's ttl already carries it; no extra protocol.
 - Display: `RSSI/SNR (direct|1 hop|2 hop)`, a stats line
   `direct N  1-hop N  2-hop N`, and a per-session CSV
@@ -459,8 +637,46 @@ by MAC (`esptool read-mac`) before flashing — port names are not stable.
 
 ---
 
+## 13. Current limits & accepted risks
+
+Written down here rather than left in the historical document, because limits that
+only live in a superseded file stop being read.
+
+**Undetected today**
+- Frame-internal corruption (§9) — PHY CRC is off until v2.0.
+- Chat (L2) chunk reordering when direct and relayed paths are both alive; `!GD`
+  solved this with explicit `i`/`n`, the chat path has not adopted it yet.
+
+**Accepted deliberately** (DOCTRINE D5 — availability outranks authentication)
+- **Alerts, cancels and news are unauthenticated.** Anyone matching the PHY can
+  forge `!AL`, `!GA`, or a cancel; replay is possible. Accepted because in a real
+  incident the site is under physical control by responders, and the dominant
+  failure mode is RF reach, not forgery. `!AL` reserves `keyid` so signatures can be
+  retrofitted without a wire change.
+- **Actuator writes (`!FAN`, `!SYS`) are ungated.** They are marked gate-eligible;
+  enforcement is scheduled with the badge layer (v2.x). This is a peacetime product
+  safety question, not a disaster one.
+- **Scale bound**: naive flood + dedup/TTL, no overhear suppression. Sized for one
+  building with a handful of forwarders; the downlink cost is independent of how
+  many leaves listen, and the uplink is what must stay slotted (DOCTRINE D3).
+
+---
+
 ## 12. Changelog
 
+- **v1.8 · 2026-08-13** — **Delivery release.** `!AL` alerts go live (CAP-lite tab
+  line: id, type, severity, area, expiry, reference, reserved key id, instruction;
+  3× repeat; preempts document streams). `!GA` gains a monotonic base36 `seq` so a
+  late frame from a superseded revision can no longer wipe the inbox — `!GH` alone
+  can no longer switch revisions and parks in a hold buffer instead. `!GR`/`!GN` add
+  a document crc32 and bitmap repair, ending the "one lost chunk → full re-request"
+  loop. Pacing is now computed from the real frame including the envelope with 30 %
+  reserved for alerts; `!GQ`/`!GL` replies use hop-adaptive ttl; deferred replies use
+  id-hashed slots. Envelope gains ttl/src grammar validation, `RELAY_SEEN_N` minimum
+  rises to 256 on forwarders, the L2 escape is budgeted at chunk time, and class
+  checks move behind frame accumulation. Regulatory profiles (§2) split legal from
+  experiment. New §13 records limits and accepted risks. All changes are additive —
+  v1.7 nodes ignore the new types and the extra `!GA` field, so this is minor.
 - **v1.7 · 2026-08-12** — **Fan control `!FAN`/`!FS`** (§5). New endpoint role
   `F` (12V 4-pin PWM fan controllers, XIAO ESP32S3 + Wio-SX1262,
   `lora-fan-control` repo). `!FAN\t<target|*>\tSET\t<0-100>` / `GET` command any fan over the mesh;

@@ -1,0 +1,27 @@
+# Frames that MUST parse.  Columns: id <TAB> frame <TAB> expected-fields (| separated)
+# \t = tab, \n = newline inside the frame column.
+env-basic	R|TFF|1841|3|[SOF]	src=TFF|pktid=1841|ttl=3|payload=[SOF]
+env-ttl1	R|P00|77|1|HB\tP00\trssi=-95	src=P00|pktid=77|ttl=1|payload=HB\tP00\trssi=-95
+env-pipe-in-payload	R|TFF|9|3|a|b|c	src=TFF|pktid=9|ttl=3|payload=a|b|c
+env-ttl-max	R|RAA|1|3|x	src=RAA|pktid=1|ttl=3|payload=x
+l0-ping	R|TFF|1850|3|PING\t7\tTFF	type=PING|seq=7|id=TFF
+l0-pong	R|P00|78|3|PONG\t7\tP00	type=PONG|seq=7|id=P00
+ga-v18	R|P10|400|3|!GA\tA91F2C\t7\t7B19\tK3	type=GA|rev=A91F2C|count=7|digest=7B19|seq=K3
+ga-v17-legacy	R|P10|401|3|!GA\tA91F2C\t7\t7B19	type=GA|rev=A91F2C|count=7|digest=7B19|seq=<absent>
+gh-basic	R|P10|402|3|!GH\tA91F2C\tA7C21F\t콜롬비아 7.4 강진	type=GH|rev=A91F2C|art_id=A7C21F|title=콜롬비아 7.4 강진
+gh-tab-in-title	R|P10|403|3|!GH\tA91F2C\tB0\t제목\t안에\t탭	type=GH|rev=A91F2C|art_id=B0|title=제목\t안에\t탭
+gl-have-rev	R|TFF|500|3|!GL\tA91F2C	type=GL|have_rev=A91F2C
+gl-none	R|TFF|501|3|!GL\t-	type=GL|have_rev=-
+gq	R|TFF|502|3|!GQ\tA7C21F	type=GQ|art_id=A7C21F
+gr	R|P10|600|1|!GR\tA7C21F\tY\t3ZK9P	type=GR|art_id=A7C21F|n=34|crc=3ZK9P
+gd-chunk0	R|P10|601|1|!GD\tA7C21F\t0\tY\t본문 첫 조각	type=GD|art_id=A7C21F|i=0|n=34|chunk=본문 첫 조각
+gd-tab-in-chunk	R|P10|602|1|!GD\tA7C21F\t1\tY\ta\tb	type=GD|art_id=A7C21F|i=1|n=34|chunk=a\tb
+gn-bitmap	R|TFF|503|3|!GN\tA7C21F\t3ZZ	type=GN|art_id=A7C21F|bitmap=3ZZ
+al-alarm	R|P10|700|3|!AL\t1A\tA\t9\t3\t60\t-\t-\t3층화재 서쪽계단 대피	type=AL|alert_id=1A|mtype=A|sev=9|area=3|exp=60|ref=-|keyid=-|text=3층화재 서쪽계단 대피
+al-cancel	R|P10|701|3|!AL\t1B\tC\t0\t3\t5\t1A\t-\t상황 종료	type=AL|alert_id=1B|mtype=C|sev=0|area=3|exp=5|ref=1A|keyid=-|text=상황 종료
+al-building-wide	R|P10|702|3|!AL\t1C\tU\t7\t0\t30\t1A\t-\t전층 대피 계속	type=AL|alert_id=1C|mtype=U|sev=7|area=0|exp=30|ref=1A|keyid=-|text=전층 대피 계속
+fan-set	R|TFF|800|3|!FAN\tF00\tSET\t80	type=FAN|target=F00|cmd=SET|arg=80
+fan-broadcast-get	R|TFF|801|3|!FAN\t*\tGET	type=FAN|target=*|cmd=GET|arg=<absent>
+fs-status	R|F00|900|3|!FS\tF00\t80\t1240	type=FS|id=F00|duty=80|rpm=1240
+l2-escape	R|TFF|1000|3|!!긴급 아님	type=L2-chunk|text=!긴급 아님
+unknown-type-dropped	R|P10|1100|3|!ZZ\tanything	type=<unknown>|action=drop-silently

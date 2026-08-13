@@ -1,5 +1,15 @@
 # Gopher-over-LoRa v1
 
+> ⚠️ **Superseded on air.** This pipe-delimited design (`GA|<rev8>|…`, SHA-256 ids,
+> edge id `E00`) is **not what flies**. The canonical wire format is the tab form in
+> **[`lora/PROTOCOL.md`](lora/PROTOCOL.md)** (`!GA\t…`, crc32-base36 ids, edge id
+> `P10`) — that is what the deployed firmware and `edged.py` interoperate on, and
+> [`lora/vectors/`](lora/vectors/) fixes it byte for byte.
+>
+> Keep this document for its transfer design (`GQ/GR/GD/GN/GK/GB/GW`: qid, CRC16 per
+> chunk, CRC32 per document, selective NAK), which is richer than the live one and
+> is being folded in — `!GR`/`!GN` landed in v1.8. New work goes in `lora/`.
+
 Status: reference implementation for `GA`/`GH`; remaining transfer messages are
 specified but not radio-integrated.
 

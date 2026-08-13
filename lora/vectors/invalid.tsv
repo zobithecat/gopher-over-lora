@@ -1,0 +1,15 @@
+# Frames that MUST be rejected.  Columns: id <TAB> frame <TAB> rule
+no-magic	HB\tP00	§4 — no R| magic: corruption
+bad-magic	X|TFF|1|3|hi	§4 — magic is literally "R|"
+ttl-corrupt-83	R|TFF|1841|83|[SOF]	§4 v1.8 — ttl > RELAY_TTL_MESH (one-character hit on "3")
+ttl-corrupt-300	R|TFF|1841|300|[SOF]	§4 v1.8 — ttl > RELAY_TTL_MESH
+src-too-long	R|TFFF|1|3|hi	§4 v1.8 — src must be exactly 3 chars
+src-lowercase	R|tff|1|3|hi	§4 v1.8 — src must match [A-Z][0-9A-F]{2}
+src-nonhex	R|TZZ|1|3|hi	§4 v1.8 — src suffix must be hex
+too-few-fields	R|TFF|1|3	§4 — four separators required before the payload
+empty-src	R||1|3|hi	§4 v1.8 — src must be 3 chars
+ga-seq-not-monotonic	!GA\tA91F2C\t7\t7B19\tK2	§5 v1.8 — seq K2 ≤ stored K3: ignore, do not replace the revision
+gh-unknown-rev	!GH\tFFFFFF\tC1\t제목	§5 v1.8 — headline for a revision with no !GA: park in hold buffer, never switch
+line-over-60-bytes	!GH\tA91F2C\tD1\t가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다	§5 — line must be ≤ 60 UTF-8 bytes
+escape-produces-61	!!<a chunk already cut at 60 B>	§5 v1.8 — escape must be budgeted at chunk time (cut at 59 B)
+al-missing-fields	!AL\t1A\tA\t9	§5 v1.8 — !AL has 8 fields before the text
