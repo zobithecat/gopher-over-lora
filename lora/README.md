@@ -4,8 +4,10 @@
 [`MESHWIRE.md`](../MESHWIRE.md) 와 구현(`src/relay.h`, `src/lora_rf.h`, `src/main.cpp`)을
 대조한 감사 결과, 그리고 **비대칭 브로드캐스트 구조**로의 전환에 따른 설계 검토.
 
-> **문서 성격**: 검토 의견이며 확정 사양이 아님. 채택된 항목은 `PROTOCOL.md` 에 반영하고
+> **문서 성격**: 01–05는 검토 의견이며 확정 사양이 아님. 채택된 항목은 `PROTOCOL.md` 에 반영하고
 > 이 폴더는 근거·계산 과정을 남기는 용도로 유지한다.
+> 예외: [`DOCTRINE.md`](DOCTRINE.md)(상위 규범)와 [`06-v1.8-plan.md`](06-v1.8-plan.md)(전 항목
+> 처분·실행안)은 **결정 문서**다 — 검토 권고가 독트린과 충돌하면 독트린이 이긴다.
 
 ---
 
@@ -17,6 +19,9 @@
 | 02 | [Airtime 예산](02-airtime-budget.md) | 채널 용량 산술, `!GD` 스트림 붕괴, 정량지표 대조 |
 | 03 | [비대칭 구조 설계안](03-asymmetric-design.md) | 브로드캐스트 다운링크 + 소량 업링크 구조의 프레임 설계 (`!BC`/`!SR`/`!SA`) |
 | 04 | [충돌 회피 메커니즘](04-collision-avoidance.md) | CSMA/CA의 실제 효과, 숨은단말 민감도, ACK·재전송, 권장 스택 |
+| 05 | [재난통신 비교·평가](05-disaster-comms-comparison.md) | PS-LTE/LMR/셀브로드캐스트/LoRaWAN/Meshtastic/위성/DTN 대비 위치, CAP-lite, 시험 게이트 |
+| — | [설계 독트린](DOCTRINE.md) | **상위 규범** D1–D5: 텍스트 우선 · PHY CRC 유예(마감 있음) · 단일 건물 스코프 · AAODV=백홀 전용 · 가용성>인증 |
+| 06 | [v1.8 실행안](06-v1.8-plan.md) | 01–05 + 리뷰 전 항목 **처분표**(채택/연기/기각) · v1.8 normative 문안 · 작업 패키지 · 정오표 |
 
 - [`tools/airtime.py`](tools/airtime.py) — **모든 수치를 재현하는 계산기** (의존성 없음)
 - [`figures/uplink-capacity.html`](figures/uplink-capacity.html) — 재난 동시발생 시 경합 vs 스케줄
