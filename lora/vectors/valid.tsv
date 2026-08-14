@@ -20,6 +20,11 @@ gn-bitmap	R|TFF|503|3|!GN\tA7C21F\t3ZZ	type=GN|art_id=A7C21F|bitmap=3ZZ
 al-alarm	R|P10|700|3|!AL\t1A\tA\t9\t3\t60\t-\t-\t3층화재 서쪽계단 대피	type=AL|alert_id=1A|mtype=A|sev=9|area=3|exp=60|ref=-|keyid=-|text=3층화재 서쪽계단 대피
 al-cancel	R|P10|701|3|!AL\t1B\tC\t0\t3\t5\t1A\t-\t상황 종료	type=AL|alert_id=1B|mtype=C|sev=0|area=3|exp=5|ref=1A|keyid=-|text=상황 종료
 al-building-wide	R|P10|702|3|!AL\t1C\tU\t7\t0\t30\t1A\t-\t전층 대피 계속	type=AL|alert_id=1C|mtype=U|sev=7|area=0|exp=30|ref=1A|keyid=-|text=전층 대피 계속
+al-drill	R|P10|703|3|!AL\t1D\tT\t8\t3\t10\t-\t-\t3층화재 서쪽계단 대피	type=AL|alert_id=1D|mtype=T|sev=8|area=3|exp=10|ref=-|keyid=-|text=3층화재 서쪽계단 대피
+al-drill-cancel	R|P10|704|3|!AL\t1E\tC\t0\t3\t5\t1D\t-\t훈련 종료	type=AL|alert_id=1E|mtype=C|sev=0|area=3|exp=5|ref=1D|keyid=-|text=훈련 종료
+# parses fine; §5 v1.9 says an unknown mtype is TREATED as A (fail loud) — that
+# is receiver behaviour, not a parse rule, so this belongs here and not in invalid.
+al-unknown-mtype	R|P10|705|3|!AL\t1F\tZ\t9\t0\t30\t-\t-\t미지 유형	type=AL|alert_id=1F|mtype=Z|sev=9|area=0|exp=30|ref=-|keyid=-|text=미지 유형
 fan-set	R|TFF|800|3|!FAN\tF00\tSET\t80	type=FAN|target=F00|cmd=SET|arg=80
 fan-broadcast-get	R|TFF|801|3|!FAN\t*\tGET	type=FAN|target=*|cmd=GET|arg=<absent>
 fs-status	R|F00|900|3|!FS\tF00\t80\t1240	type=FS|id=F00|duty=80|rpm=1240
