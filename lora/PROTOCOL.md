@@ -9,7 +9,10 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.8** — _2026-08-13 (Delivery release: `!AL` alerts go live,
+**Protocol version: v1.9** — _2026-08-14 (`!AL` gains `mtype=T`: drill-vs-real is
+a field, not a string in the instruction text)._
+
+**v1.8** — _2026-08-13 (Delivery release: `!AL` alerts go live,
 `!GA` gains a monotonic `seq`, `!GR`/`!GN` selective repair, airtime-honest pacing,
 hop-adaptive reply ttl, deterministic reply slots, regulatory profiles)._
 
@@ -308,7 +311,7 @@ preempts document streams**.
 | field | meaning |
 |-------|---------|
 | `alert_id` | base36, issued by the router (same counter discipline as `!GA` `seq`) |
-| `mtype` | `A` = alarm · `U` = update · `C` = cancel |
+| `mtype` | `A` = alarm · `U` = update · `C` = cancel · **`T` = drill (v1.9)** |
 | `sev` | 0–9. Drives UI強도 and queue priority |
 | `area` | floor/zone code; `0` = whole building |
 | `exp` | expiry in **minutes from transmission**; receivers clear the alert automatically when it passes |
@@ -327,6 +330,30 @@ preempts document streams**.
 - `mtype=C` cancels only its `ref`. Cancels are **unauthenticated today** (D5); the
   risk is recorded in §13, and the badge layer will add "an unsigned cancel may
   never clear a signed alert".
+
+#### Drill vs real — `mtype=T`  (v1.9)
+
+An exercise must be distinguishable from the real thing, and **a field is the
+only place that can carry that**. Before v1.9 the router marked drills by
+prefixing the instruction with a `[훈련]` string, which the receiver had to
+sniff: that breaks on spacing, on any other language, and it spends 8 of the
+60 bytes the line has on a marker instead of the instruction.
+
+- Receivers **must render `T` as visibly distinct** from `A`, and must **not**
+  fire real-alert escalation for it (sirens, external notification, anything
+  that leaves the device).
+- **An unknown `mtype` is treated as `A`.** Failing loud is right for a
+  life-safety channel — missing a real alarm is worse than over-showing one.
+  The direct consequence is that a receiver which does not yet know `T`
+  displays a drill as real, so **a sender must keep a human-readable drill
+  marker in the text until the whole fleet is known to consume `T`** (the
+  reference router does this behind `alert_drill_marker`, and drops it — and
+  regains those bytes — once the fleet is upgraded).
+- A `C` whose `ref` is a `T` clears that drill. **A drill sequence must never
+  clear a real alert**: if `ref` names an `A`, receivers apply the same
+  monotonicity rule as the badge layer and keep the real alert standing.
+- Backward compatible in the wire sense — the field already exists and only
+  gains a value, so v1.8 receivers parse the frame fine. Minor bump.
 
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
@@ -664,6 +691,16 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.9 · 2026-08-14** — **`!AL\tmtype=T` (drill).** Exercises were marked by a
+  `[훈련]` string in the instruction, which receivers had to sniff — fragile
+  across spacing and languages, and 8 B of a 60 B line spent on a marker. Drill
+  is now a field value alongside `A`/`U`/`C`. Receivers must render it visibly
+  distinct and must not fire real-alert escalation; an unknown `mtype` is still
+  treated as `A` (fail loud), so senders keep a human-readable marker until the
+  fleet is known to consume `T`. A `C` referencing a `T` clears that drill and
+  must never clear a real alert. Additive — v1.8 receivers parse the frame
+  unchanged, so this is minor. Proposed by the T-Deck side, implemented in the
+  reference router (`BLE_6_lora_combo/edge-router/edged.py`).
 - **v1.8 · 2026-08-13** — **Delivery release.** `!AL` alerts go live (CAP-lite tab
   line: id, type, severity, area, expiry, reference, reserved key id, instruction;
   3× repeat; preempts document streams). `!GA` gains a monotonic base36 `seq` so a
