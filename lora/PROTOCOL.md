@@ -9,7 +9,10 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.9** — _2026-08-14 (`!AL` gains `mtype=T`: drill-vs-real is
+**Protocol version: v1.10** — _2026-08-15 (book plane `!B*`: long documents move a
+page at a time, pulled by the reader)._
+
+**v1.9** — _2026-08-14 (`!AL` gains `mtype=T`: drill-vs-real is
 a field, not a string in the instruction text)._
 
 **v1.8** — _2026-08-13 (Delivery release: `!AL` alerts go live,
@@ -175,6 +178,14 @@ doesn't know a new system type simply never shows it.
 !FS\t<id>\t<duty>\t<rpm>                  ← fan status report   (v1.7, live — see below)
 !SR\t…                                    ← reserved: situation report uplink
                                             (small nodes → edge router, slotted; v1.9)
+!BL\t<have_rev>                            ← book catalog request  (v1.10, live — see below)
+!BC\t<rev>\t<count>\t<digest>\t<seq>        ← book catalog announce (v1.10, live)
+!BT\t<rev>\t<book_id>\t<pages>\t<cid>\t<title>
+                                          ← one book                (v1.10, live)
+!BQ\t<book_id>\t<page>                     ← page request          (v1.10, live)
+!BR\t<book_id>\t<page>\t<n>\t<crc>         ← page reply header     (v1.10, live)
+!BD\t<book_id>\t<page>\t<i>\t<chunk>       ← page chunk            (v1.10, live)
+!BN\t<book_id>\t<page>\t<bitmap>           ← page repair           (v1.10, live)
 ```
 
 ### News headline service — `!GA` / `!GH`  (v1.4, live)
@@ -355,6 +366,85 @@ sniff: that breaks on spacing, on any other language, and it spends 8 of the
 - Backward compatible in the wire sense — the field already exists and only
   gains a value, so v1.8 receivers parse the frame fine. Minor bump.
 
+### Book plane — `!B*`  (v1.10, live)
+
+The news path streams a whole document per request. That is right for a
+1600 B article — 34 chunks, ~55 s of channel at ttl 3 — and impossible for a
+novel. A 400 KB book is ~9,000 chunks: four hours of continuous transmission,
+during which nothing else, **including an alert**, gets a clear channel.
+
+So the book family keeps the news family's shape and changes the one thing a
+long document needs: **the unit of transfer is a page, not a document.**
+
+| frame | fields | encoding |
+|-------|--------|----------|
+| `!BL\t<have_rev>` | catalog request, endpoint → router | `-` = "I have nothing". Same coalescing rule as `!GL`. ttl=3 |
+| `!BC\t<rev>\t<count>\t<digest>\t<seq>` | catalog announce | as `!GA`; `seq` monotonic and persisted, receivers replace only on a **greater** seq |
+| `!BT\t<rev>\t<book_id>\t<pages>\t<cid>\t<title>` | one book, in catalog order | `title` is the **last field and may contain tabs — split the first 5 only** |
+| `!BQ\t<book_id>\t<page>` | page request, endpoint → router | `page` base36, 0-based. ttl=3 |
+| `!BR\t<book_id>\t<page>\t<n>\t<crc>` | page reply header, before the chunks | `n` = chunks **in this page**; `crc` = crc32 of the page body, base36 |
+| `!BD\t<book_id>\t<page>\t<i>\t<chunk>` | one chunk | `i` is **within the page**. `chunk` is the **last field — split the first 4 only**. Newlines encoded `[NL]` as in `!GD` |
+| `!BN\t<book_id>\t<page>\t<bitmap>` | repair request | bit set of chunks the receiver **has**, LSB = chunk 0 of that page. Router re-sends only the clear bits |
+
+**Identity is upstream-derived.**
+
+- `book_id` = **4 base36 chars**, `crc32(upstream selector) mod 36^4`. Same
+  construction as `art_id`, and for the same reason: two routers pointed at
+  one upstream shelf advertise **byte-identical frames**, so no authority is
+  bound to the broadcaster (see the broadcaster-agnostic note below). It is
+  derived from the selector rather than the text so that **editing a book does
+  not change its id** — a reader keeps its place through a typo fix.
+- `cid` = **4 base36 chars**, `crc32(body) mod 36^4`: the content revision. It
+  rides in `!BT` **only** — once per book in the catalog, never on the
+  thousands of `!BD` frames a novel costs. A reader whose cached pages were
+  fetched under a different `cid` discards them and keeps its page position.
+
+**Rules.**
+
+- **Pull only.** The router never sends `!BR`/`!BD` unsolicited. A book is not
+  news: nobody needs a novel they did not ask for.
+- **One page in flight**, and repeats of the same `(book_id, page)` are
+  coalesced while it is on the air — a reader tapping "next" three times costs
+  one transmission.
+- **Reply ttl is hop-adaptive** (§8), same as `!GQ`.
+- **Alerts preempt** a page stream exactly as they preempt `!GD`; the reader
+  closes the resulting gap with `!BN`, no restart.
+- **Page size is a policy, not a constant.** The reference router uses 20
+  chunks (~880 B, about 280 Korean characters; a T-Deck screen holds ~180, so
+  a page is a screen and a half). `!BR` carries the real `n` and the last page
+  of a book is short — **a reader must never assume a page size.**
+- **Changing it is a catalog event.** Repaging moves every chunk boundary, so
+  the router must re-broadcast `!BC`/`!BT` afterwards: readers hold `pages`
+  from `!BT`, and a stale count stops them one page short of the end.
+- A `crc` mismatch means the bytes are wrong rather than missing: restart with
+  `!BQ`, not `!BN`. Same rule as `!GR`.
+
+**Airtime.** One 10-chunk page is 11 frames: ~5 s of channel at ttl 1, ~16 s at
+ttl 3. **Downlink cost here is not O(1) in receivers**, unlike news — that
+property holds only when everyone wants the same bytes. Ten readers on ten
+different pages cost ten transmissions; readers on the *same* page share one.
+This is the first place in the protocol where downlink scales with the
+audience, and it is the number to watch as the fleet grows (D3).
+
+**A repair bitmap is range-checked before it is trusted.** A bitmap for an
+`n`-chunk stream cannot have a bit set at or above `n`. A sender that finds one
+must not serve the subset it decodes — it re-sends the whole stream, because
+"I cannot tell what you are missing" means exactly that.
+
+This is cheap and it is not hypothetical. An endpoint built its base36 digits
+least-significant first, so a `have` mask of `0x173D6` went out as `6G12` and
+was decoded as `0x496A6`; the router re-sent a set of chunks with **no overlap
+at all** with the ones actually missing, the reader asked again, and both ends'
+logs looked correct throughout. It read as radio loss for two days. The range
+check names it on the first repair. (2026-08-16)
+
+**Endpoint behavior (v1.10).**
+- Send `!BL` on an explicit Refresh and **once** when the shelf UI opens on an
+  empty catalog. Never on a timer. Rate-limit locally.
+- Keep reading position **local**. Syncing it would spend uplink — the scarce
+  direction (D3) — on something only that device cares about.
+- No prefetch, no whole-book download, no background paging.
+
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
 12V 4-pin PWM fan controllers (`lora-fan-control` repo, XIAO ESP32S3 +
@@ -467,13 +557,13 @@ blocking AT query — that used to drop the BLE keyboard).
 Read **TX** and **RX** separately: a frame is only live end to end when a sender and
 a receiver both implement it.
 
-| node | classes | `!GA`/`!GH` | `!GL` | `!GQ`→`!GR`/`!GD`/`!GN` | `!AL` |
-|------|---------|-------------|-------|--------------------------|-------|
-| `TFF` T-Deck | L0/L1/L2 | **RX** — News list, chime, TTS read-out | **TX** — Refresh + once on an empty inbox | **TX** request · **RX** stream (v1.8: repair) | **RX** — hijack + chime + speech |
-| `P00` pager | L0/L1/L2 | **RX** — announce/headline callbacks | — | — | planned |
-| `P10` edge router | sender side | **TX** — broadcasts the menu | **RX** (v1.8 WP2) | **TX** — serves the stream | **TX** — issues alerts |
-| `RAA`/`RBB` relays | payload opaque — forwarded by `ttl`, never parsed | | | | |
-| `F00` fan controller | L0/L1 (no L2 chat) | drops | drops | drops | consumes `!FAN`, emits `!FS` |
+| node | classes | `!GA`/`!GH` | `!GL` | `!GQ`→`!GR`/`!GD`/`!GN` | `!AL` | `!B*` |
+|------|---------|-------------|-------|--------------------------|-------|-------|
+| `TFF` T-Deck | L0/L1/L2 | **RX** — News list, chime, TTS read-out | **TX** — Refresh + once on an empty inbox | **TX** request · **RX** stream (v1.8: repair) | **RX** — hijack + chime + speech | **RX** — ebook app (catalog, paged reader, `!BN` repair) |
+| `P00` pager | L0/L1/L2 | **RX** — announce/headline callbacks | — | — | planned | — |
+| `P10` edge router | sender side | **TX** — broadcasts the menu | **RX** (v1.8 WP2) | **TX** — serves the stream | **TX** — issues alerts | **TX** — `rpi3-lora-edge-router` serves the shelf |
+| `RAA`/`RBB` relays | payload opaque — forwarded by `ttl`, never parsed | | | | | |
+| `F00` fan controller | L0/L1 (no L2 chat) | drops | drops | drops | consumes `!FAN`, emits `!FS` | drops |
 
 Pager support lives in `pager-lora-qwerty/lora.cpp`. Anything marked WP2 is specified
 here and awaiting the router; endpoints keep transmitting meanwhile because unknown
@@ -581,6 +671,19 @@ reply_ttl = hops + 1
 A directly reachable requester is served at ttl=1 — one third of the airtime — while
 a 2-hop requester still gets ttl=3. Flat ttl=1 would be cheaper still but breaks the
 service: the request travels 3 hops and the reply would never come back.
+
+**A request is never answered immediately** — the requester is still turning
+its radio around, and §8's Range PONG measurement (100 % loss when inline)
+applies to every request/reply pair, not only to PONG. Hold for **4 x ToA of
+the packet just received** before the first frame of the answer.
+
+Worth stating explicitly because it used to be free. A router driving its radio
+through a serial modem at 20 ms/byte had more than a second of accidental delay
+in the write path; a router driving an SX1262 over SPI has none, and answering
+a `!BL` 0.43 s after it landed produced a reader that asked three times and
+displayed nothing — the `!BC` that defines the revision arrived during the
+turnaround, so every `!BT` after it was parked in a hold buffer and never
+applied. (2026-08-16)
 
 **Deferred replies use deterministic slots (v1.8).** Every reply that many nodes may
 send at once (`!FS` to a `*` GET, `!GN`, later `!SR`) uses
@@ -691,6 +794,19 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.10 · 2026-08-15** — **Book plane `!B*`** (§5). Long documents move a
+  **page** at a time, pulled by the reader, because streaming a novel the way
+  `!GQ` streams an article would hold the channel for hours and leave no room
+  for an alert. Seven frames mirroring the news family: `!BL`/`!BC`/`!BT`
+  catalog, `!BQ`→`!BR`+`!BD` page transfer, `!BN` bitmap repair. `book_id` is
+  `crc32(upstream selector)` so two routers on one shelf emit identical
+  frames; a separate `cid` in `!BT` carries the content revision, letting a
+  reader invalidate cached pages without losing its place when the text is
+  edited. Reading position stays on the device. Records the first place where
+  downlink cost scales with the audience rather than being O(1) in receivers.
+  Additive — v1.9 nodes drop every `!B*` frame silently, so this is minor.
+  Implemented in `rpi3-lora-edge-router` (`edge_router/books.py`), with the
+  upstream contract and the endpoint-app spec in that repo's `docs/`.
 - **v1.9 · 2026-08-14** — **`!AL\tmtype=T` (drill).** Exercises were marked by a
   `[훈련]` string in the instruction, which receivers had to sniff — fragile
   across spacing and languages, and 8 B of a 60 B line spent on a marker. Drill

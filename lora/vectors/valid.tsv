@@ -30,3 +30,17 @@ fan-broadcast-get	R|TFF|801|3|!FAN\t*\tGET	type=FAN|target=*|cmd=GET|arg=<absent
 fs-status	R|F00|900|3|!FS\tF00\t80\t1240	type=FS|id=F00|duty=80|rpm=1240
 l2-escape	R|TFF|1000|3|!!긴급 아님	type=L2-chunk|text=!긴급 아님
 unknown-type-dropped	R|P10|1100|3|!ZZ\tanything	type=<unknown>|action=drop-silently
+# --- v1.10 book plane -------------------------------------------------------
+bl-none	R|TFF|1200|3|!BL\t-	type=BL|have_rev=-
+bl-have	R|TFF|1201|3|!BL\tA91F2C	type=BL|have_rev=A91F2C
+bc	R|P10|1300|3|!BC\t4K7Q1P\t2\t9ZR3\tK4	type=BC|rev=4K7Q1P|count=2|digest=9ZR3|seq=K4
+bt	R|P10|1301|3|!BT\t4K7Q1P\t7K2P\tW\t2U7X\t변신	type=BT|rev=4K7Q1P|book_id=7K2P|pages=32|cid=2U7X|title=변신
+bt-tab-in-title	R|P10|1302|3|!BT\t4K7Q1P\tQQ01\t5\tA1B2\t제목\t안에\t탭	type=BT|rev=4K7Q1P|book_id=QQ01|pages=5|cid=A1B2|title=제목\t안에\t탭
+bq	R|TFF|1400|3|!BQ\t7K2P\t0	type=BQ|book_id=7K2P|page=0
+bq-late-page	R|TFF|1401|3|!BQ\t7K2P\tV	type=BQ|book_id=7K2P|page=31
+br	R|P10|1500|1|!BR\t7K2P\t0\tA\t3DP5SO	type=BR|book_id=7K2P|page=0|n=10|crc=3DP5SO
+br-short-last-page	R|P10|1501|1|!BR\t7K2P\tV\t3\t1CAS2CA	type=BR|book_id=7K2P|page=31|n=3|crc=1CAS2CA
+bd-chunk0	R|P10|1502|1|!BD\t7K2P\t0\t0\t어느 날 아침 그레고르 잠자가 불	type=BD|book_id=7K2P|page=0|i=0|chunk=어느 날 아침 그레고르 잠자가 불
+bd-tab-in-chunk	R|P10|1503|1|!BD\t7K2P\t0\t1\ta\tb	type=BD|book_id=7K2P|page=0|i=1|chunk=a\tb
+bd-nl-marker	R|P10|1504|1|!BD\t7K2P\t0\t7\t한 갈색 배가 보였다.[NL][NL]어느 	type=BD|book_id=7K2P|page=0|i=7|chunk=한 갈색 배가 보였다.[NL][NL]어느 
+bn-bitmap	R|TFF|1600|3|!BN\t7K2P\t0\t3F6	type=BN|book_id=7K2P|page=0|bitmap=3F6
