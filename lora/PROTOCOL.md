@@ -380,7 +380,7 @@ long document needs: **the unit of transfer is a page, not a document.**
 |-------|--------|----------|
 | `!BL\t<have_rev>` | catalog request, endpoint → router | `-` = "I have nothing". Same coalescing rule as `!GL`. ttl=3 |
 | `!BC\t<rev>\t<count>\t<digest>\t<seq>` | catalog announce | as `!GA`; `seq` monotonic and persisted, receivers replace only on a **greater** seq |
-| `!BT\t<rev>\t<book_id>\t<pages>\t<cid>\t<title>` | one book, in catalog order | `title` is the **last field and may contain tabs — split the first 4 only** |
+| `!BT\t<rev>\t<book_id>\t<pages>\t<cid>\t<title>` | one book, in catalog order | `title` is the **last field and may contain tabs — split the first 5 only** |
 | `!BQ\t<book_id>\t<page>` | page request, endpoint → router | `page` base36, 0-based. ttl=3 |
 | `!BR\t<book_id>\t<page>\t<n>\t<crc>` | page reply header, before the chunks | `n` = chunks **in this page**; `crc` = crc32 of the page body, base36 |
 | `!BD\t<book_id>\t<page>\t<i>\t<chunk>` | one chunk | `i` is **within the page**. `chunk` is the **last field — split the first 4 only**. Newlines encoded `[NL]` as in `!GD` |
@@ -409,9 +409,13 @@ long document needs: **the unit of transfer is a page, not a document.**
 - **Reply ttl is hop-adaptive** (§8), same as `!GQ`.
 - **Alerts preempt** a page stream exactly as they preempt `!GD`; the reader
   closes the resulting gap with `!BN`, no restart.
-- **Page size is a policy, not a constant.** The reference router uses 10
-  chunks (~440 B, about one T-Deck screen). `!BR` carries the real `n` and the
-  last page of a book is short — **a reader must never assume 10.**
+- **Page size is a policy, not a constant.** The reference router uses 20
+  chunks (~880 B, about 280 Korean characters; a T-Deck screen holds ~180, so
+  a page is a screen and a half). `!BR` carries the real `n` and the last page
+  of a book is short — **a reader must never assume a page size.**
+- **Changing it is a catalog event.** Repaging moves every chunk boundary, so
+  the router must re-broadcast `!BC`/`!BT` afterwards: readers hold `pages`
+  from `!BT`, and a stale count stops them one page short of the end.
 - A `crc` mismatch means the bytes are wrong rather than missing: restart with
   `!BQ`, not `!BN`. Same rule as `!GR`.
 
@@ -421,6 +425,18 @@ property holds only when everyone wants the same bytes. Ten readers on ten
 different pages cost ten transmissions; readers on the *same* page share one.
 This is the first place in the protocol where downlink scales with the
 audience, and it is the number to watch as the fleet grows (D3).
+
+**A repair bitmap is range-checked before it is trusted.** A bitmap for an
+`n`-chunk stream cannot have a bit set at or above `n`. A sender that finds one
+must not serve the subset it decodes — it re-sends the whole stream, because
+"I cannot tell what you are missing" means exactly that.
+
+This is cheap and it is not hypothetical. An endpoint built its base36 digits
+least-significant first, so a `have` mask of `0x173D6` went out as `6G12` and
+was decoded as `0x496A6`; the router re-sent a set of chunks with **no overlap
+at all** with the ones actually missing, the reader asked again, and both ends'
+logs looked correct throughout. It read as radio loss for two days. The range
+check names it on the first repair. (2026-08-16)
 
 **Endpoint behavior (v1.10).**
 - Send `!BL` on an explicit Refresh and **once** when the shelf UI opens on an
@@ -543,7 +559,7 @@ a receiver both implement it.
 
 | node | classes | `!GA`/`!GH` | `!GL` | `!GQ`→`!GR`/`!GD`/`!GN` | `!AL` | `!B*` |
 |------|---------|-------------|-------|--------------------------|-------|-------|
-| `TFF` T-Deck | L0/L1/L2 | **RX** — News list, chime, TTS read-out | **TX** — Refresh + once on an empty inbox | **TX** request · **RX** stream (v1.8: repair) | **RX** — hijack + chime + speech | planned — ebook app |
+| `TFF` T-Deck | L0/L1/L2 | **RX** — News list, chime, TTS read-out | **TX** — Refresh + once on an empty inbox | **TX** request · **RX** stream (v1.8: repair) | **RX** — hijack + chime + speech | **RX** — ebook app (catalog, paged reader, `!BN` repair) |
 | `P00` pager | L0/L1/L2 | **RX** — announce/headline callbacks | — | — | planned | — |
 | `P10` edge router | sender side | **TX** — broadcasts the menu | **RX** (v1.8 WP2) | **TX** — serves the stream | **TX** — issues alerts | **TX** — `rpi3-lora-edge-router` serves the shelf |
 | `RAA`/`RBB` relays | payload opaque — forwarded by `ttl`, never parsed | | | | | |
@@ -655,6 +671,19 @@ reply_ttl = hops + 1
 A directly reachable requester is served at ttl=1 — one third of the airtime — while
 a 2-hop requester still gets ttl=3. Flat ttl=1 would be cheaper still but breaks the
 service: the request travels 3 hops and the reply would never come back.
+
+**A request is never answered immediately** — the requester is still turning
+its radio around, and §8's Range PONG measurement (100 % loss when inline)
+applies to every request/reply pair, not only to PONG. Hold for **4 x ToA of
+the packet just received** before the first frame of the answer.
+
+Worth stating explicitly because it used to be free. A router driving its radio
+through a serial modem at 20 ms/byte had more than a second of accidental delay
+in the write path; a router driving an SX1262 over SPI has none, and answering
+a `!BL` 0.43 s after it landed produced a reader that asked three times and
+displayed nothing — the `!BC` that defines the revision arrived during the
+turnaround, so every `!BT` after it was parked in a hold buffer and never
+applied. (2026-08-16)
 
 **Deferred replies use deterministic slots (v1.8).** Every reply that many nodes may
 send at once (`!FS` to a `*` GET, `!GN`, later `!SR`) uses

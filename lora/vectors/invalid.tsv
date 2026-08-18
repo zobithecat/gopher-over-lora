@@ -19,3 +19,5 @@ bq-missing-page	!BQ\t7K2P	§5 v1.10 — !BQ needs book_id and page
 br-missing-crc	!BR\t7K2P\t0\tA	§5 v1.10 — !BR carries n and crc
 bn-missing-bitmap	!BN\t7K2P\t0	§5 v1.10 — !BN needs the received-chunk bitmap
 bd-line-over-60-bytes	!BD\t7K2P\t0\t0\t가나다라마바사아자차카타파하가나다라마바사아자차카타파하	§5 — line must be ≤ 60 UTF-8 bytes
+bn-bitmap-out-of-range	!BN\t7K2P\t0\t2S	§5 v1.10 — a bitmap for an n-chunk stream cannot set a bit at or above n; 0x2S=100 needs 7 bits for a 5-chunk page. Re-send the whole stream rather than a decoded subset
+bt-split-on-four	!BT\t4K7Q1P\t7K2P\tW\t2U7X\t변신	§5 v1.10 — !BT has FIVE fields before the title; splitting on four yields title="2U7X\t변신"
