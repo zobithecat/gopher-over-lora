@@ -1,10 +1,11 @@
-# Voice plane — async voice notes over two bearers (proposed v1.11)
+# Voice plane — async voice notes over two bearers (proposed v1.12)
 
 > **Status: proposed extension.** Canonical mesh spec is [`PROTOCOL.md`](PROTOCOL.md)
-> (v1.10); the BLE side is `BLE_6_lora_combo/BMN_PROTOCOL.md` (v1.0). This file
-> specifies one payload format carried by both. Additive on the LoRa text plane
-> (unknown `!TYPE` drops silently, §5) **plus one new binary frame class** that
-> pre-v1.11 nodes discard unparsed — see §4 for why that is safe.
+> (v1.11 adds the router plane; this proposal takes **v1.12** — v1.11 was already
+> allocated to PR #10); the BLE side is `BLE_6_lora_combo/BMN_PROTOCOL.md` (v1.0).
+> This file specifies one payload format carried by both. Additive on the LoRa
+> text plane (unknown `!TYPE` drops silently, §5) **plus one new binary frame
+> class** that pre-v1.12 nodes discard unparsed — see §4 for why that is safe.
 
 ## 1. What this is, and is not
 
@@ -14,7 +15,7 @@ compress → transfer → play. Push-to-talk in the letter sense, not the phone 
 **Real-time voice streaming exists on neither bearer.** The arithmetic is closed:
 LoRa at SF9 sustains ~540 bps effective against Codec2's 700 bps floor, and the
 BLE mesh advertising bearer sustains a few hundred B/s against a 44 %-duty
-anchor. A 2 s clip as a *note*, however, is 207–307 bytes — seconds on either
+anchor. A 2 s clip as a *note*, however, is 200–300 bytes — seconds on either
 bearer. That is the regime this plane lives in.
 
 **Broadcast is a first-class mode, not an afterthought.** A guidance clip is one
@@ -26,13 +27,17 @@ The frame format and the repair rules below are shaped by that case.
 
 | mode | rate | bytes per 40 ms frame | 2 s clip | use |
 |------|------|----------------------|----------|-----|
-| `C2-1200` | 1,200 bps | 6 | ~307 B | **default** |
-| `C2-700C` | 700 bps | 4 | ~207 B | congested-channel option |
+| `C2-1200` | 1,200 bps | 6 | 300 B | **default** |
+| `C2-700C` | 700 bps | 4 (28 bits padded) | 200 B | congested-channel option |
 
-Codec2, 8 kHz mono, raw frames (no `.c2` container header on the wire). Chosen
-with eyes open: TWELP and MELPe beat it on quality and LPCNet-class neural
-codecs beat it badly, but it is the only member of {open source} ∩ {runs on an
-MCU} ∩ {≤ 1.6 kbps}. Two properties matter here beyond availability:
+Codec2, 8 kHz mono, raw frames — **no `.c2` container header on the wire**, and
+no container header in any size arithmetic either: a 2 s clip is exactly
+50 frames × frame size. (An earlier draft quoted 207/307/649 B — those were
+`.c2` *file* sizes, container header included; the measurement pipeline was not
+stripping it. §7 is recomputed from raw frames.) Chosen with eyes open: TWELP
+and MELPe beat it on quality and LPCNet-class neural codecs beat it badly, but
+it is the only member of {open source} ∩ {runs on an MCU} ∩ {≤ 1.6 kbps}. Two
+properties matter here beyond availability:
 
 - **No entropy coding, fixed bit allocation.** A flipped bit damages one
   parameter of one frame. On a link that runs PHY CRC off (D2) and measures ~8 %
@@ -46,27 +51,46 @@ MCU} ∩ {≤ 1.6 kbps}. Two properties matter here beyond availability:
 ## 3. Identity
 
 - `vid` — u16, low 16 bits of crc32 over the complete codec payload. Rendered
-  base36 in text frames, raw LE in binary frames.
-- `src` / `dst` — u16 node addresses, **the BMN derivation rule**
-  (`strtol(id+1, 16)`: `"P10"` → 0x0010, `"TFF"` → 0x00FF). One address space
-  across both bearers. `dst` 0xFFFF = broadcast.
-- Note-level dedup key is `(src, vid)`. A note fully assembled on one bearer is
-  complete; late copies anywhere are dropped.
+  base36 in text frames, raw LE in binary frames. Content-derived on purpose: a
+  deliberate re-broadcast of the same clip is the *same note* (deduped, players
+  may replay their local copy); a changed clip changes `vid` by construction.
+- `src` / `dst` — u16 **voice addresses**:
+  `addr = (uppercase role letter) << 8 | strtol(id+1, NULL, 16)` —
+  `"P10"` → `0x5010`, `"TFF"` → `0x54FF`, `"F00"` → `0x4600`. The role letter
+  **must** be kept: the BMN-style `strtol(id+1, 16)` alone maps today's fleet's
+  `P00` (pager) and `F00` (fan) both to `0x0000` (PROTOCOL.md §1), poisoning
+  `(src, vid)` dedup before adoption. The derivation is reversible, so a voice
+  address resolves to a node id without a table. `dst` `0xFFFF` = broadcast.
+  *Note: this is not the BMN mesh unicast (`strtol(id+1,16)`, BMN_PROTOCOL §3) —
+  BMN frames carry no voice addresses (§5); each bearer resolves its own source
+  identity to a node id, and the note-level dedup key is conceptually
+  `(node id, vid)`.*
+- A note fully assembled on one bearer is complete; late copies anywhere are
+  dropped. Retain `(src, vid)` dedup entries for **≥ 24 h** (a ring of the last
+  32 notes per src is plenty at the §6 rate limit).
 
 ## 4. Bearer A — LoRa
 
 ### 4.1 Control lines (text, existing plane, relayed today)
 
 ```
-!VA \t <vid> \t <n> \t <codec> \t <dur_ds> \t <crc32>      announce, PUSH
-!VN \t <vid> \t <bitmap>                                    repair request
+!VA \t <src> \t <vid> \t <n> \t <codec> \t <dur_ds> \t <crc32>    announce, PUSH
+!VN \t <src> \t <vid> \t <bitmap>                                  repair request
 ```
 
-- `!VA` announces a note the sender is about to stream: chunk count `n`, codec
-  mode, duration in deciseconds, crc32 (base36) over the whole payload. Voice is
-  a message, so it is pushed — unlike a book page, nobody asks first.
-- `!VN` carries the **have**-bitmap (LSB = chunk 0), same semantics as `!BN`:
-  the sender re-sends the clear bits. Sent to the note's `src`.
+- `!VA` announces a note the sender is about to stream: source voice address
+  (base36), chunk count `n`, codec mode, duration in deciseconds, crc32
+  (base36) over the whole payload. Voice is a message, so it is pushed — unlike
+  a book page, nobody asks first.
+- `!VN` names the note by `(src, vid)` — `vid` alone is 16 bits and two senders
+  can collide, in which case the wrong sender would answer. `bitmap` is the
+  **have**-bitmap (LSB = chunk 0), same semantics as `!BN`: the sender re-sends
+  the clear bits. **The v1.10 range rule applies verbatim** (PROTOCOL.md §5,
+  the 2026-08-16 reversed-digit incident): a bitmap with any bit ≥ `n` set
+  cannot describe this note — re-send **everything** rather than a subset built
+  from digits that may be in the wrong order.
+  `bitmap` `-` = "I have the announce but zero chunks — re-send all" (see 4.3
+  for when that is allowed).
 - Both ride the existing envelope and relays **unchanged** — control reaches
   nodes the binary chunks cannot yet reach (see 4.3 staging note).
 
@@ -75,29 +99,56 @@ MCU} ∩ {≤ 1.6 kbps}. Two properties matter here beyond availability:
 ```
 offset  field    size  meaning
 0       magic    1     0xC2 (cannot begin any text frame: 'R'=0x52 '!'=0x21 '['=0x5B)
-1       ver     1     0x10 = v1
-2       ttl     1     decremented by relays; 0 = do not forward
-3       src     2     u16 LE
+1       ver     1     high nibble: format version (0x1_ = v1)
+                      low nibble: transmission round (0 = original, 1..15 = repair)
+2       ttl     1     1..3 syntactic clamp (the §4 text-envelope rule, binary
+                      edition); decremented by relays; 0 = do not forward
+3       src     2     u16 LE voice address (§3)
 5       dst     2     u16 LE, 0xFFFF = broadcast
 7       vid     2     u16 LE
 9       seq     1     chunk index, 0-based
 10      n       1     total chunks
-11      len     1     payload bytes in this frame (≤ 200)
-12      payload ≤200  raw Codec2 frames, 40 ms-aligned
-12+len  crc16   2     CRC-16/CCITT over offsets 0 .. 12+len-1
+11      codec   1     0 = C2-1200, 1 = C2-700C (a chunk must be decodable
+                      without its announce — see below)
+12      len     1     payload bytes in this frame (≤ 200)
+13      payload ≤200  raw Codec2 frames, 40 ms-aligned
+13+len  crc16   2     CRC-16/CCITT over offsets 0 .. 13+len-1, computed with
+                      the ttl byte (offset 2) **treated as 0x00**
 ```
 
-Max frame 214 B (ToA ≈ 1.26 s at SF9). Chunks are 40 ms-aligned so a lost chunk
+Max frame 215 B (ToA ≈ 1.27 s at SF9). Chunks are 40 ms-aligned so a lost chunk
 costs a bounded audio gap, never framing sync.
 
-**Why a CRC here when D2 rejects app-layer checksums**: D2's rejection assumed
-the text plane, where a damaged frame fails to *parse* and dies visibly. An
-opaque binary payload has no grammar to fail — damaged Codec2 bytes decode into
-confident garbage audio, and reassembly would mark the chunk "seen" and refuse
-repair (the book plane's crc lesson: wrong bytes are not missing bytes). The
-CRC16 is that missing grammar, not a duplicate of PHY CRC. When D2's v2.0
-flag-day turns PHY CRC on, this field MAY be dropped by a major version bump of
-this frame (`ver`).
+**Why the CRC excludes `ttl`**: relays decrement `ttl` in flight. If the CRC
+covered it, every relayed frame would fail verification at the next hop and the
+ttl-3 guidance clip — the headline use case — would be undeliverable beyond one
+hop. Zeroing the byte for the computation lets relays forward without a
+recompute. The cost is that `ttl` itself is unprotected; the syntactic 1..3
+clamp bounds the damage exactly as it does for the text envelope (a corrupted
+ttl can waste at most two extra forwards or die early — never flood).
+
+**Why `codec` is in every chunk**: the announce is one text line and can be
+lost. Without the mode in the chunk, a receiver holding *all* the payload bytes
+cannot decode them (6 B and 4 B framings are ambiguous — 12 B is two frames or
+three), and this is a push plane: there is no frame to re-request an announce
+with except `!VN\t<src>\t<vid>\t-`. With `codec`, `n`, and `vid` in every
+chunk, a receiver that never saw `!VA` can still assemble and play the note —
+it only forgoes the crc32 cross-check and duration preview.
+
+**Why a CRC here at all when D2 rejects app-layer checksums**: D2's rejection
+assumed the text plane, where a damaged frame fails to *parse* and dies
+visibly. An opaque binary payload has no grammar to fail — damaged Codec2 bytes
+decode into confident garbage audio, and reassembly would mark the chunk "seen"
+and refuse repair (the book plane's crc lesson: wrong bytes are not missing
+bytes). The CRC16 is that missing grammar, not a duplicate of PHY CRC. When
+D2's v2.0 flag-day turns PHY CRC on, this field MAY be dropped by a major
+version bump of this frame (`ver` high nibble).
+
+**Whole-note crc32 mismatch after reassembly**: every chunk was individually
+CRC16-verified, so a mismatch indicts the *announce* (damaged or stale `!VA`),
+not the audio. Keep the note, mark it unverified, do not discard — the chunk
+CRC16 is the integrity mechanism; the announce crc32 is an advisory
+cross-check.
 
 Implementation note for endpoints: TX must use the `(uint8_t*, len)` radio API
 (`const char*` truncates at the first NUL) and RX must branch on the first byte
@@ -107,31 +158,54 @@ Implementation note for endpoints: TX must use the `(uint8_t*, len)` radio API
 
 A relay that understands 0xC2:
 
-1. **verify crc16 first** — re-flooding a damaged frame triples the cost of
-   damage; the text plane gets this check implicitly from parsing, this plane
-   gets it explicitly
-2. dedup via the existing `(src, pktid)` ring with `pktid = vid << 8 | seq`
-3. if `ttl > 0`: decrement, re-transmit with the normal relay jitter
+1. **verify crc16 first** (ttl byte zeroed per §4.2) — re-flooding a damaged
+   frame triples the cost of damage; the text plane gets this check implicitly
+   from parsing, this plane gets it explicitly. Enforce the ttl 1..3 clamp
+   here too.
+2. dedup via the existing ring with
+   `pktid = 0x8000_0000 | round << 24 | vid << 8 | seq`
+   (`round` = the `ver` low nibble). The round bits are load-bearing: a repair
+   re-send is byte-identical audio, and without them it would reuse the
+   original's `(src, pktid)` and be **dropped by every relay that forwarded the
+   original** — multi-hop repair, the broadcast case this plane exists for,
+   would be structurally impossible. The text plane already pays this
+   (`!AL` repeats are "each repeat a fresh pktid", §5). The high bit namespaces
+   voice-derived ids away from the text plane's counter-seeded pktids so the
+   two planes cannot cross-collide in the shared ring.
+3. if `ttl > 0`: decrement, re-transmit with the normal relay jitter. No CRC
+   recompute is needed — the computation excludes `ttl` by definition.
 
 Pre-v2.1 relays fail to parse 0xC2 bytes as an `R|` line and **drop the frame
 harmlessly** (it will inflate their corrupt counters — known, acceptable).
 Staging consequence: until relays upgrade, chunks reach direct listeners only,
 while `!VA` still floods — a node that hears the announce but no chunks knows a
-note exists out of its reach and MUST NOT `!VN` for it (it would request the
-whole note from a sender it cannot hear; gate on having ≥ 1 chunk).
+note exists out of its reach. It MUST NOT `!VN` for it **unless** it has fresh
+direct evidence of the sender (any frame from `src` heard first-hand within the
+last few minutes — the peer table every node already keeps); with that
+evidence, `!VN\t<src>\t<vid>\t-` requests the full note. Without it, silence —
+requesting a full stream from a sender you cannot hear wastes everyone's air.
+Endpoints SHOULD surface the announce-but-no-chunks state as "sender out of
+voice range" rather than showing nothing (§6).
 
 ### 4.4 Repair discipline follows `dst`
 
-The two existing planes already learned this lesson from opposite ends:
+The two existing planes already learned this lesson from opposite ends — and §8
+of PROTOCOL.md fixes the timing for both:
 
-- **`dst` = unicast** (a note to one node): the book rule. Loss is provable the
-  moment the last chunk arrives (`seq n-1` seen, gaps remain) → send `!VN` after
-  ~1 ToA jitter. One reader, nobody to take turns with.
-- **`dst` = 0xFFFF** (guidance clip to everyone): the news rule (PROTOCOL.md
-  §8). Every listener missing chunks would otherwise fire `!VN` at once. Quiet
-  gap ≥ 3 × ToA, then the node-id-hashed slot, then jitter; the sender coalesces
+- **`dst` = unicast** (a note to one node): loss is provable the moment the
+  last chunk arrives (`seq n-1` seen, gaps remain). But **a request is never
+  answered — or made — immediately** (§8: the inline Range PONG measured 100 %
+  loss; the sender of that last chunk is turning its radio around, and any
+  relay is still forwarding it). Hold **4 × ToA of the last received chunk**,
+  plus jitter `0 .. ToA/2`, then send `!VN`. If `seq n-1` itself is lost the
+  proof never fires — fall back on **idle ≥ 3 × ToA(chunk) since the most
+  recent chunk**, same hold discipline.
+- **`dst` = 0xFFFF** (guidance clip to everyone): the news rule. Every listener
+  missing chunks would otherwise fire `!VN` at once — use the §8 deferred-slot
+  formula verbatim: `delay = 4×ToA_rx + slot × ToA_rx + random(0..ToA_rx/2)`,
+  `slot = FNV1a(node_id) mod 16` (the `!GN` slot count). The sender coalesces
   bitmaps across the slot window (OR of clear bits) and re-floods each missing
-  chunk **once**.
+  chunk **once**, with the round nibble incremented (§4.3).
 
 Two repair rounds, then give up and mark the note partial (playable prefix is
 still playable — 40 ms alignment).
@@ -153,14 +227,18 @@ Three vendor opcodes (CID 0x05F1), mirroring §4 with mesh-native mechanics:
 | `0x0F` | **VCH** chunk | segmented, group 0xC000 | `vid:u16le` `seq:u8` `data ≤ 84 B` |
 | `0x10` | **VNR** repair | **unsegmented**, unicast to src | `vid:u16le` `bitmap:u32le` (have-bits) |
 
+- The mesh provides source identity (BMN unicast addr), so BMN payloads carry
+  no voice addresses; receivers resolve mesh addr → node id via the BMN node
+  table for the `(node id, vid)` dedup key (§3).
 - Group 0xC000 **is** the broadcast mode here — the mesh floods natively, so a
-  guidance clip is VNA + `ceil(bytes/84)` VCH messages: a 307 B clip is **4
+  guidance clip is VNA + `ceil(bytes/84)` VCH messages: a 300 B clip is **4
   segmented messages**, ~1–3 s in the anchor's measured 100 %-delivery downlink
   direction.
 - Uplink rides the duty cycle: VCH toward the anchor is best-effort (bench:
   probabilistic), so the sender drains chunks across kick windows and answers
   VNR re-sends the same way. VNR itself repeats in 2–3 consecutive windows —
-  the ACK lesson (BMN §8, delivery ⅓ single-shot).
+  the ACK lesson (BMN §8, delivery ⅓ single-shot). VNR bitmaps obey the same
+  v1.10 range rule as `!VN` (§4.1): a bit ≥ `n` set → re-send everything.
 - Chunk sizes differ per bearer (200 B vs 84 B) by design; **no chunk-level
   cross-bearer merge.** Dedup is at note level (§3).
 - `dur` is dropped from VNA to fit the 8 B unsegmented budget; duration is
@@ -170,21 +248,34 @@ Three vendor opcodes (CID 0x05F1), mirroring §4 with mesh-native mechanics:
 
 - Notes ≤ **8 s** (`C2-1200`: ≤ 1,200 B ≤ 6 LoRa chunks / 15 BMN chunks).
 - Rate limit: one note per src per 30 s. Voice yields to everything (§4.5).
-- Default `ttl` 1 for person-to-person notes; guidance clips from the edge
-  router MAY use mesh ttl (3) once relay v2.1 exists.
+- **Chunks carry the same `ttl` as their note's `!VA`.** Person-to-person notes
+  default **ttl 1 — direct range by design**: multi-hop personal voice is a
+  deliberate non-goal of this revision (D1: a 6-chunk note at ttl 3 costs the
+  mesh ~18 transmissions for one recipient; the sender cannot know the hop
+  distance to `dst`, so it cannot pay hop-adaptively the way §8 repliers do).
+  The failure is not silent: the announce floods at text-plane ttl 3, so a
+  2-hop recipient sees the note exist and its UI says "sender out of voice
+  range" (§4.3) — the sender walks closer, exactly like handing over a letter.
+  Guidance clips from the edge router MAY use mesh ttl (3) once relay v2.1
+  exists.
 - The pager has no speaker: it ignores this plane entirely (unknown types drop).
 
-## 7. Cost table (measured payloads, this week's link)
+## 7. Cost table (raw-frame arithmetic, this week's link)
 
-| clip | bytes | LoRa frames | LoRa airtime (ttl 1) | BMN downlink |
-|------|-------|------------|---------------------|--------------|
-| 2.0 s alert @700C | 207 | 2 | ~2.5 s | 3 VCH ≈ 1–3 s |
-| 2.0 s alert @1200 | 307 | 2 | ~2.6 s | 4 VCH ≈ 1–3 s |
-| 4.3 s news @1200 | 649 | 4 | ~5.1 s | 8 VCH |
-| 8 s cap @1200 | 1,200 | 6 | ~7.9 s | 15 VCH |
+| clip | bytes | LoRa chunks | LoRa airtime (ttl 1, incl. gaps) | BMN downlink |
+|------|-------|-------------|----------------------------------|--------------|
+| 2.0 s alert @700C | 200 | 1 | ~1.3 s | 3 VCH ≈ 1–3 s |
+| 2.0 s alert @1200 | 300 | 2 | ~3.4 s | 4 VCH ≈ 1–3 s |
+| 4.3 s news @1200 | 642 | 4 | ~7 s | 8 VCH |
+| 8 s cap @1200 | 1,200 | 6 | ~11 s | 15 VCH |
 
-Broadcast divides none of this by listeners: one 4-chunk guidance clip serves
-every endpoint in range simultaneously (D3).
+(An earlier draft's 207/307/649 B column was `.c2` file sizes — container
+header included — and understated the 700C win: a 2 s alert at 700C is **one**
+LoRa frame, not two. Airtime = Σ ToA + inter-chunk gaps at 1 × ToA × 1.3,
+ttl 1, announce line excluded.)
+
+Broadcast divides none of this by listeners: one guidance clip serves every
+endpoint in range simultaneously (D3).
 
 ## 8. What is deliberately not here
 
