@@ -169,9 +169,13 @@ A relay that understands 0xC2:
    original's `(src, pktid)` and be **dropped by every relay that forwarded the
    original** — multi-hop repair, the broadcast case this plane exists for,
    would be structurally impossible. The text plane already pays this
-   (`!AL` repeats are "each repeat a fresh pktid", §5). The high bit namespaces
-   voice-derived ids away from the text plane's counter-seeded pktids so the
-   two planes cannot cross-collide in the shared ring.
+   (`!AL` repeats are "each repeat a fresh pktid", §5). The high bit makes
+   voice-derived ids recognizable in a dump; it does **not** partition the id
+   space (text pktids are `esp_random`-seeded over the full u32, PROTOCOL.md
+   §4). Cross-plane collision in the shared ring is instead precluded by the
+   `src` half of the key: voice entries key on the u16 voice address, text
+   entries on the 3-char routing id — different byte strings even for the same
+   node, so a clash needs a ring-hash collision, no likelier here than anywhere.
 3. if `ttl > 0`: decrement, re-transmit with the normal relay jitter. No CRC
    recompute is needed — the computation excludes `ttl` by definition.
 
@@ -265,14 +269,16 @@ Three vendor opcodes (CID 0x05F1), mirroring §4 with mesh-native mechanics:
 | clip | bytes | LoRa chunks | LoRa airtime (ttl 1, incl. gaps) | BMN downlink |
 |------|-------|-------------|----------------------------------|--------------|
 | 2.0 s alert @700C | 200 | 1 | ~1.3 s | 3 VCH ≈ 1–3 s |
-| 2.0 s alert @1200 | 300 | 2 | ~3.4 s | 4 VCH ≈ 1–3 s |
-| 4.3 s news @1200 | 642 | 4 | ~7 s | 8 VCH |
-| 8 s cap @1200 | 1,200 | 6 | ~11 s | 15 VCH |
+| 2.0 s alert @1200 | 300 | 2 | ~3.6 s | 4 VCH ≈ 1–3 s |
+| 4.3 s news @1200 | 642 | 4 | ~9 s | 8 VCH |
+| 8 s cap @1200 | 1,200 | 6 | ~16 s | 15 VCH |
 
 (An earlier draft's 207/307/649 B column was `.c2` file sizes — container
 header included — and understated the 700C win: a 2 s alert at 700C is **one**
 LoRa frame, not two. Airtime = Σ ToA + inter-chunk gaps at 1 × ToA × 1.3,
-ttl 1, announce line excluded.)
+ttl 1, announce line excluded. Worked: ToA of a full 215 B frame ≈ 1.27 s, so
+a gap is ≈ 1.65 s — the 6-chunk cap is 6 × 1.27 + 5 × 1.65 ≈ 16 s, honest
+channel time, not just Σ ToA.)
 
 Broadcast divides none of this by listeners: one guidance clip serves every
 endpoint in range simultaneously (D3).
