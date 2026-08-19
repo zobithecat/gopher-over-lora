@@ -44,3 +44,16 @@ bd-chunk0	R|P10|1502|1|!BD\t7K2P\t0\t0\t어느 날 아침 그레고르 잠자가
 bd-tab-in-chunk	R|P10|1503|1|!BD\t7K2P\t0\t1\ta\tb	type=BD|book_id=7K2P|page=0|i=1|chunk=a\tb
 bd-nl-marker	R|P10|1504|1|!BD\t7K2P\t0\t7\t한 갈색 배가 보였다.[NL][NL]어느 	type=BD|book_id=7K2P|page=0|i=7|chunk=한 갈색 배가 보였다.[NL][NL]어느 
 bn-bitmap	R|TFF|1600|3|!BN\t7K2P\t0\t3F6	type=BN|book_id=7K2P|page=0|bitmap=3F6
+# --- v1.11 router plane ------------------------------------------------------
+rb-full	R|P10|1700|1|!RB\tNBA\tK7\tA91F2C\tXUQ2KT\t37.40213\t127.10841\t3\t301	type=RB|caps=NBA|ns=K7|news_rev=A91F2C|book_rev=XUQ2KT|lat=37.40213|lon=127.10841|floor=3|room=301
+rb-nofix	R|R31|1701|1|!RB\tNBA\t3M\t-\t-\t-\t-\t-\t-	type=RB|caps=NBA|ns=3M|news_rev=<none>|book_rev=<none>|lat=<none>|lon=<none>|floor=<none>|room=<none>
+rb-rxonly	R|P99|1702|1|!RB\t-\tQQ\t-\t-\t-\t-\t2\t-	type=RB|caps=<none>|ns=QQ|news_rev=<none>|book_rev=<none>|lat=<none>|lon=<none>|floor=2|room=<none>
+gl-addressed	R|TFF|1710|3|!GL\tA91F2C\tP10	type=GL|have_rev=A91F2C|router=P10
+gl-star	R|TFF|1711|3|!GL\t-\t*	type=GL|have_rev=-|router=*
+gq-addressed	R|TFF|1712|3|!GQ\tA7C21F\tR31	type=GQ|art_id=A7C21F|router=R31
+gn-addressed	R|TFF|1713|3|!GN\tA7C21F\t3ZZ\tP10	type=GN|art_id=A7C21F|bitmap=3ZZ|router=P10
+bl-addressed	R|TFF|1714|3|!BL\tA91F2C\tR31	type=BL|have_rev=A91F2C|router=R31
+bq-addressed	R|TFF|1715|3|!BQ\t7K2P\t0\tP10	type=BQ|book_id=7K2P|page=0|router=P10
+bn-addressed	R|TFF|1716|3|!BN\t7K2P\t0\t3F6\tR31	type=BN|book_id=7K2P|page=0|bitmap=3F6|router=R31
+al-namespaced	R|P10|1720|3|!AL\tK71A\tA\t9\t3\t60\t-\t-\t3층화재 서쪽계단 대피	type=AL|alert_id=K71A|mtype=A|sev=9|area=3|exp=60|ref=-|keyid=-|text=3층화재 서쪽계단 대피
+al-ns-cancel	R|R31|1721|3|!AL\t3M1B\tC\t0\t3\t5\tK71A\t-\t상황 종료	type=AL|alert_id=3M1B|mtype=C|sev=0|area=3|exp=5|ref=K71A|keyid=-|text=상황 종료
