@@ -14,6 +14,15 @@ byte for byte on them.
 |------|---------------|
 | `valid.tsv` | frames that MUST parse, with the expected field split |
 | `invalid.tsv` | frames that MUST be rejected, with the rule that rejects them |
+| `voice/c2-1200-note.txt` + `-payload.bin` | VOICE.md 0xC2 wire vectors, C2-1200 (two chunks, 215 B + 115 B) |
+| `voice/c2-700c-note.txt` + `-payload.bin` | VOICE.md 0xC2 wire vectors, C2-700C (one 215 B frame = 2.00 s) |
+
+The voice vectors carry the full frame hex including the crc16 — which is
+CCITT-FALSE, computed with the ttl byte zeroed, and stored **big-endian** (the
+one BE field in an otherwise-LE header; VOICE.md §4.2). Both vector sets use
+ttl=1, so they genuinely exercise the zeroing rule: a CRC over the bytes as-is
+gives a different value. Payload `.bin` files are RAW Codec2 frames — no `.c2`
+container header (7 B, magic `c0 de c2`) anywhere on the wire.
 
 Both are TSV with a `#` comment convention. Escapes inside the fixture files:
 `\t` = tab, `\n` = newline — because the fixtures themselves are tab-separated.
