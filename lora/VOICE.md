@@ -144,8 +144,15 @@ properties matter here beyond availability:
   SHOULD display what it has with the gap marked rather than suppress the
   text.
 
-  **Ordering**: `!VA` first (it is short and floods furthest), then the audio
-  chunks, then `!VT`. The audio is the message; the text follows it.
+  **Ordering is a preference, not a requirement.** Sending `!VA` first and
+  `!VT` after the chunks is what a sender SHOULD do — the announce is short and
+  floods furthest, and the audio is the message the text describes. But a
+  **receiver MUST NOT depend on any of it**: chunks already carry `vid`, `n`
+  and `codec` precisely so a note assembles without its announce (§4.2), and
+  the same must hold for `!VT`. Audio arriving before the caption, or `!VT`
+  before either, is normal on a relayed mesh and means only that a receiver
+  attaches text to a note it may already hold — or holds text for a note that
+  has not arrived yet, keyed by `(src, vid)` until the §4.4 give-up.
 - All three ride the existing envelope and relays **unchanged** — control
   reaches nodes the binary chunks cannot yet reach (see 4.3 staging note).
 
