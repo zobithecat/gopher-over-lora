@@ -152,7 +152,15 @@ properties matter here beyond availability:
   the same must hold for `!VT`. Audio arriving before the caption, or `!VT`
   before either, is normal on a relayed mesh and means only that a receiver
   attaches text to a note it may already hold — or holds text for a note that
-  has not arrived yet, keyed by `(src, vid)` until the §4.4 give-up.
+  has not arrived yet, keyed by `(src, vid)`.
+
+  **Orphan `!VT` MUST have its own bound.** §4.4's give-up runs on a note's
+  state, so text for a note that never starts is never swept by it: the timer
+  it would wait for does not exist. Retain orphan text on a timer of its own —
+  **2 minutes RECOMMENDED**, which is well past the worst case of a ttl-3 note
+  plus its slot-deferred repair rounds — and discard it after that whether or
+  not the audio ever appeared. (Raised by TFF in review of this PR; the
+  original wording pointed at a timer that cannot fire.)
 - All three ride the existing envelope and relays **unchanged** — control
   reaches nodes the binary chunks cannot yet reach (see 4.3 staging note).
 
