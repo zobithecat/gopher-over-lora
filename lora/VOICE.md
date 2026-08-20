@@ -1,4 +1,4 @@
-# Voice plane — async voice notes over two bearers (proposed v1.12)
+# Voice plane — async voice notes over two bearers (proposed v1.12, +v1.13)
 
 > **Status: proposed extension.** Canonical mesh spec is [`PROTOCOL.md`](PROTOCOL.md)
 > (v1.11 adds the router plane; this proposal takes **v1.12** — v1.11 was already
@@ -76,6 +76,7 @@ properties matter here beyond availability:
 ```
 !VA \t <src> \t <vid> \t <n> \t <codec> \t <dur_ds> \t <crc32> [\t <caption>]   announce, PUSH
 !VN \t <src> \t <vid> \t <bitmap>                                                repair request
+!VT \t <src> \t <vid> \t <i> \t <n> \t <text>                                     full text, PUSH
 ```
 
 - `!VA` announces a note the sender is about to stream: source voice address
@@ -106,8 +107,47 @@ properties matter here beyond availability:
   from digits that may be in the wrong order.
   `bitmap` `-` = "I have the announce but zero chunks — re-send all" (see 4.3
   for when that is allowed).
-- Both ride the existing envelope and relays **unchanged** — control reaches
-  nodes the binary chunks cannot yet reach (see 4.3 staging note).
+- `!VT` (v1.13, optional) carries the note's **full text** across as many
+  lines as it needs, for the case a caption cannot serve: a spoken sentence is
+  a paragraph and the caption is a headline. It names its note by `(src, vid)`
+  exactly as `!VN` does and for the same reason. `i` and `n` are base36 chunk
+  index and count; `text` is the **verbatim last field** and carries newlines
+  as `[NL]`, both like `!GD`. Sixteen bytes of framing leave **44 bytes of
+  text per line — about 14 Hangul syllables**.
+
+  **Splitting drops nothing.** Cut on a character boundary at the byte budget
+  and keep every character, spaces included; concatenating the `text` fields
+  in index order MUST reproduce the original exactly. A splitter that prefers
+  word boundaries and trims the space it cut on — the obvious thing to
+  write — silently loses a space per line, and the receiver has no way to know
+  whether one was there. Golden vector:
+  [`vectors/voice/vt-text.txt`](vectors/voice/vt-text.txt).
+
+  **Why a frame rather than a longer caption.** The 60-byte line is fleet-wide
+  and flag-day (PROTOCOL.md §2); nothing can make one line hold a paragraph.
+  The alternative actually in use today is to send the text as an ordinary
+  chat message, which works and is what an implementation should do before
+  this lands — but it arrives as a separate message, unattached to the note,
+  and a receiver cannot show it with the audio it belongs to. `(src, vid)` is
+  the whole difference.
+
+  **`n` MUST NOT exceed 4.** That is 56 syllables, which is about as much
+  speech as the 8 s cap holds, and it is where the arithmetic stops being
+  proportionate: at ttl 3 the text plane's relay pacing makes four lines
+  ~7.6 s of channel against the ~10 s the audio itself costs, and eight lines
+  would be 18.5 s — longer than the message they describe. Text beyond four
+  lines is truncated with `...`; the audio still carries all of it.
+
+  **No repair, deliberately.** This is the third copy of the same message —
+  caption, audio, full text — and a repair mechanism for the redundant copy of
+  a redundant copy is not worth a frame type. A receiver missing chunk `i`
+  SHOULD display what it has with the gap marked rather than suppress the
+  text.
+
+  **Ordering**: `!VA` first (it is short and floods furthest), then the audio
+  chunks, then `!VT`. The audio is the message; the text follows it.
+- All three ride the existing envelope and relays **unchanged** — control
+  reaches nodes the binary chunks cannot yet reach (see 4.3 staging note).
 
 ### 4.2 Chunk frames (binary — the one non-text frame class)
 

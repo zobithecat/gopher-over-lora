@@ -1,0 +1,14 @@
+# !VT golden vector - full text for a voice note (VOICE.md v1.13)
+# Sentence (the note's spoken text):
+#   지금 즉시 대피하십시오. 가까운 대피소로 이동하시고, 이동이 어려우면 그 자리에서 대기하십시오.
+# Note: src=E00 (0x4500 -> base36 DMO)  vid=A6F5 (base36 WZ9)  n=4
+# Framing is 16 B, so each line carries at most 44 B of text
+#   (about 14 Hangul syllables). Every line below is <= 60 UTF-8 bytes.
+# The text field is verbatim-last and splits on a CHARACTER boundary at
+# the byte budget, dropping nothing - concatenating the fields in index
+# order reproduces the sentence exactly, spaces included.
+
+LINE0	!VT	DMO	WZ9	0	4	지금 즉시 대피하십시오. 가까운 
+LINE1	!VT	DMO	WZ9	1	4	대피소로 이동하시고, 이동이 어
+LINE2	!VT	DMO	WZ9	2	4	려우면 그 자리에서 대기하십시
+LINE3	!VT	DMO	WZ9	3	4	오.
