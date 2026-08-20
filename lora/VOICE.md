@@ -93,6 +93,10 @@ properties matter here beyond availability:
   six fields: a base36 reader that scans to end-of-line instead of
   end-of-field would eat the tab and the caption into `crc32` — stop at the
   seventh tab. Empty/absent caption = no seventh tab at all.
+  **Repair**: the caption has no chunk-level repair, so when one is present the
+  sender SHOULD repeat the announce once after the last chunk (fresh envelope
+  pktid relays normally; receivers are `(src, vid)`-idempotent). ~2% of a
+  4-chunk clip's airtime buys the text half two independent chances.
 - `!VN` names the note by `(src, vid)` — `vid` alone is 16 bits and two senders
   can collide, in which case the wrong sender would answer. `bitmap` is the
   **have**-bitmap (LSB = chunk 0), same semantics as `!BN`: the sender re-sends
