@@ -1,0 +1,18 @@
+# T-Deck voice ground truth - codec C2-700C (VOICE.md v1.12)
+# clip: alert-01 'jigeum jeuksi daepihasipsio', Piper ko_KR-kss-medium, 8 kHz,
+#       c2enc 700C (codec2 1.2.0), container header stripped -> raw frames only.
+# 50 frames x 4 B = 200 B = 2.00 s  ->  ONE 215 B LoRa frame (the len-200 case).
+# crc32(payload) = E72D334F   vid = 334F   src=TFF(54FF) dst=P10(5010)
+# ttl=1 round=0 seq=0 n=1 codec=1 plen=200   crc16(ttl zeroed) = 0A30 stored BIG-ENDIAN
+# Every burst repeat is byte-identical (round nibble stays 0, vid is content-derived).
+
+VA_LINE	!VA	GSF	A4V	1	1	K	1S55P3J
+
+FRAME0_215B_HEX
+c21001ff5410504f33000101c85a88c0505ae2011075d98110a2b600a03a1e81
+c00c2940b0eeda1010090dbb40095b9410328760103a6fbfa09ba333a0e521e3
+90a2ff9800e53df770b6602400a7badc00b63f1c103a5c7fa0cad28010e52873
+5009427ee009426ec0e51a03f0eeea9800b4a85c10fc4c3fe0fff63fe0e51a37
+c0a7cf5800b4e91c10b65de760a7ddd000a7ffd400a7ba5100a7ddd110a8dc4c
+000978ee802e55f2609bc47660a134b670a13a72a0dd6fe6b044394b80ff27c1
+507ce9c110eee0811035f3c110eef68110eecf81100a30

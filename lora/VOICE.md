@@ -74,14 +74,29 @@ properties matter here beyond availability:
 ### 4.1 Control lines (text, existing plane, relayed today)
 
 ```
-!VA \t <src> \t <vid> \t <n> \t <codec> \t <dur_ds> \t <crc32>    announce, PUSH
-!VN \t <src> \t <vid> \t <bitmap>                                  repair request
+!VA \t <src> \t <vid> \t <n> \t <codec> \t <dur_ds> \t <crc32> [\t <caption>]   announce, PUSH
+!VN \t <src> \t <vid> \t <bitmap>                                                repair request
 ```
 
 - `!VA` announces a note the sender is about to stream: source voice address
   (base36), chunk count `n`, codec mode, duration in deciseconds, crc32
   (base36) over the whole payload. Voice is a message, so it is pushed — unlike
   a book page, nobody asks first.
+- `<caption>` (v1.13, optional): free UTF-8 text shown WITH the audio — a
+  guidance clip's title, a note's one-line summary. It rides the announce
+  because the announce arrives FIRST and floods further than chunks do: the
+  text half of the message reaches even nodes the audio cannot. Rules: it is
+  the **verbatim last field** (may contain tabs, like `!GH`'s title); the whole
+  line still obeys the 60-UTF-8-byte budget, truncated on a character boundary
+  — after the 24 B of a typical announce that is ~11 Hangul syllables, a
+  headline not a paragraph. Parsers that predate it MUST still read the first
+  six fields: a base36 reader that scans to end-of-line instead of
+  end-of-field would eat the tab and the caption into `crc32` — stop at the
+  seventh tab. Empty/absent caption = no seventh tab at all.
+  **Repair**: the caption has no chunk-level repair, so when one is present the
+  sender SHOULD repeat the announce once after the last chunk (fresh envelope
+  pktid relays normally; receivers are `(src, vid)`-idempotent). ~2% of a
+  4-chunk clip's airtime buys the text half two independent chances.
 - `!VN` names the note by `(src, vid)` — `vid` alone is 16 bits and two senders
   can collide, in which case the wrong sender would answer. `bitmap` is the
   **have**-bitmap (LSB = chunk 0), same semantics as `!BN`: the sender re-sends
@@ -112,9 +127,16 @@ offset  field    size  meaning
                       without its announce — see below)
 12      len     1     payload bytes in this frame (≤ 200)
 13      payload ≤200  raw Codec2 frames, 40 ms-aligned
-13+len  crc16   2     CRC-16/CCITT over offsets 0 .. 13+len-1, computed with
-                      the ttl byte (offset 2) **treated as 0x00**
+13+len  crc16   2     CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection,
+                      no xorout) over offsets 0 .. 13+len-1, computed with the ttl
+                      byte (offset 2) **treated as 0x00**; stored **big-endian**
 ```
+
+The crc16 is the ONE multi-byte field stored big-endian — `src`/`dst`/`vid` are
+LE. Both endpoints shipped BE before the spec said so (found by the golden
+vectors, 2026-08-20); an implementation written from the spec alone would pick
+LE, reject every frame, and present as RF failure. Golden vectors:
+[`vectors/voice/`](vectors/voice/).
 
 Max frame 215 B (ToA ≈ 1.27 s at SF9). Chunks are 40 ms-aligned so a lost chunk
 costs a bounded audio gap, never framing sync.
@@ -213,6 +235,21 @@ of PROTOCOL.md fixes the timing for both:
 
 Two repair rounds, then give up and mark the note partial (playable prefix is
 still playable — 40 ms alignment).
+
+**Failed-crc16 chunks are kept, not discarded** (amendment, 2026-08-20,
+proposed by E00 from burst measurement, agreed by TFF). Measured case: 2 flipped
+bytes in a 215 B frame — ~80 ms of vocoder artifact — was costing the full 2 s
+chunk plus a repair round-trip. §2's graceful-degradation claim and §4.2's
+"confident garbage" warning are both true; what separates them is the error
+count, and the receiver cannot know it. So: a chunk that fails its crc16 is
+**still requested for repair** (the bitmap does not mark it held), but its bytes
+are kept as *unverified*, under three conditions — the failed CRC covered the
+header too, so such a frame may never **start** or retarget a note: its
+`src`/`vid` must match the note already being assembled, its `seq` must be in
+range, and a crc-verified copy always replaces it. Unverified chunks play only
+from the give-up path, where they extend the playable prefix; a repaired copy
+arriving first makes them irrelevant. Same direction as the note-level rule in
+§4.2 and D5: availability over integrity, integrity still attempted first.
 
 ### 4.5 Yield
 
