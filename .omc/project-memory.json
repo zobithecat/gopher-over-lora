@@ -1,0 +1,112 @@
+{
+  "version": "1.0.0",
+  "lastScanned": 1787109531614,
+  "projectRoot": "/Users/zobithecat/Documents/projects/etc_projects/gopher-over-lora",
+  "techStack": {
+    "languages": [
+      {
+        "name": "Python",
+        "version": null,
+        "confidence": "high",
+        "markers": [
+          "pyproject.toml"
+        ]
+      }
+    ],
+    "frameworks": [],
+    "packageManager": null,
+    "runtime": null
+  },
+  "build": {
+    "buildCommand": null,
+    "testCommand": "pytest",
+    "lintCommand": "ruff check",
+    "devCommand": null,
+    "scripts": {}
+  },
+  "conventions": {
+    "namingStyle": null,
+    "importStyle": null,
+    "testPattern": null,
+    "fileOrganization": null
+  },
+  "structure": {
+    "isMonorepo": false,
+    "workspaces": [],
+    "mainDirectories": [
+      "src",
+      "tests"
+    ],
+    "gitBranches": {
+      "defaultBranch": "main",
+      "branchingStrategy": null
+    }
+  },
+  "customNotes": [],
+  "directoryMap": {
+    "lora": {
+      "path": "lora",
+      "purpose": null,
+      "fileCount": 13,
+      "lastAccessed": 1787109531602,
+      "keyFiles": [
+        "00-protocol-explained.md",
+        "01-protocol-audit.md",
+        "02-airtime-budget.md",
+        "03-asymmetric-design.md",
+        "04-collision-avoidance.md"
+      ]
+    },
+    "src": {
+      "path": "src",
+      "purpose": "Source code",
+      "fileCount": 0,
+      "lastAccessed": 1787109531602,
+      "keyFiles": []
+    },
+    "systemd": {
+      "path": "systemd",
+      "purpose": null,
+      "fileCount": 2,
+      "lastAccessed": 1787109531602,
+      "keyFiles": [
+        "edge.env.example",
+        "gopher-lora-edge.service"
+      ]
+    },
+    "tests": {
+      "path": "tests",
+      "purpose": "Test files",
+      "fileCount": 5,
+      "lastAccessed": 1787109531603,
+      "keyFiles": [
+        "test_edge_store.py",
+        "test_gopher.py",
+        "test_protocol.py",
+        "test_publisher.py",
+        "test_webhook.py"
+      ]
+    }
+  },
+  "hotPaths": [
+    {
+      "path": "lora/VOICE.md",
+      "accessCount": 5,
+      "lastAccessed": 1787114320819,
+      "type": "file"
+    },
+    {
+      "path": "lora/DOCTRINE.md",
+      "accessCount": 1,
+      "lastAccessed": 1787109580472,
+      "type": "file"
+    },
+    {
+      "path": "lora/PROTOCOL.md",
+      "accessCount": 1,
+      "lastAccessed": 1787109585971,
+      "type": "file"
+    }
+  ],
+  "userDirectives": []
+}

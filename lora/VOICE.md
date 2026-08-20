@@ -74,14 +74,25 @@ properties matter here beyond availability:
 ### 4.1 Control lines (text, existing plane, relayed today)
 
 ```
-!VA \t <src> \t <vid> \t <n> \t <codec> \t <dur_ds> \t <crc32>    announce, PUSH
-!VN \t <src> \t <vid> \t <bitmap>                                  repair request
+!VA \t <src> \t <vid> \t <n> \t <codec> \t <dur_ds> \t <crc32> [\t <caption>]   announce, PUSH
+!VN \t <src> \t <vid> \t <bitmap>                                                repair request
 ```
 
 - `!VA` announces a note the sender is about to stream: source voice address
   (base36), chunk count `n`, codec mode, duration in deciseconds, crc32
   (base36) over the whole payload. Voice is a message, so it is pushed — unlike
   a book page, nobody asks first.
+- `<caption>` (v1.13, optional): free UTF-8 text shown WITH the audio — a
+  guidance clip's title, a note's one-line summary. It rides the announce
+  because the announce arrives FIRST and floods further than chunks do: the
+  text half of the message reaches even nodes the audio cannot. Rules: it is
+  the **verbatim last field** (may contain tabs, like `!GH`'s title); the whole
+  line still obeys the 60-UTF-8-byte budget, truncated on a character boundary
+  — after the 24 B of a typical announce that is ~11 Hangul syllables, a
+  headline not a paragraph. Parsers that predate it MUST still read the first
+  six fields: a base36 reader that scans to end-of-line instead of
+  end-of-field would eat the tab and the caption into `crc32` — stop at the
+  seventh tab. Empty/absent caption = no seventh tab at all.
 - `!VN` names the note by `(src, vid)` — `vid` alone is 16 bits and two senders
   can collide, in which case the wrong sender would answer. `bitmap` is the
   **have**-bitmap (LSB = chunk 0), same semantics as `!BN`: the sender re-sends
