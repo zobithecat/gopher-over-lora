@@ -753,6 +753,88 @@ drops the sender's next chunk (tried, reverted).
 
 ---
 
+### 8a. Beacon deferral — streams reserve, beacons yield (proposed v1.15)
+
+Measured on 2026-08-21, E00 ⇄ TFF: periodic telemetry (`CS`) went out every
+~10.4 s while an 8 s voice note occupies ~10 s of channel — so on average
+**1.6 beacons landed inside every long note**, and the beacon source arrived
+12–16 dB hotter than the note's chunks, winning every capture. Two of the four
+damaged frames in that day's burst carried its signature. This is structural,
+not bad luck.
+
+The fix is one rule, because the protocol already carries everything it needs:
+every long stream **announces itself before transmitting** — `!VA` (n, codec,
+dur), `!GR` (n), `!BR` (n) — and those announces flood further than the streams
+they precede.
+
+**The rule.** A node that hears a stream announce SHOULD defer **beacon-class**
+transmissions — `HB`, `CS`, `!RB`, and any other periodic unsolicited frame —
+for the stream's estimated airtime:
+
+```
+reserve_s ≈ n × ToA(full frame) × (1 + 1.3 × ttl)      initial estimate
+```
+
+and while the stream is audibly in progress, each received frame of it
+**renews** the reservation by `3 × ToA(that frame)`. Renewal, not just the
+precomputed window, is what makes this robust: a stream paused by an alert
+(§4.5-style yield) holds its reservation only while it is actually resuming.
+
+**Bounds, all MUST:**
+
+- **A beacon defers at most one of its own periods.** If deferral would push a
+  beacon past a full period, send it anyway. This is not politeness — it is the
+  **denial-of-service boundary**: announces are unauthenticated (DOCTRINE D5),
+  so without this cap a forged stream of `!VA` lines silences every beacon on
+  the mesh indefinitely. With it, the worst an attacker buys is halved beacon
+  cadence.
+- **`!AL` never defers and is never deferred to.** An evacuation instruction
+  outranks anybody's stream, in both directions.
+- **Replies and repairs never defer.** They are part of a stream's own
+  protocol and §8 already times them.
+
+Nodes that do not implement this behave exactly as today — the rule is purely
+additive, needs no new frame, no negotiation, and no shared state.
+
+**Priority, stated once:** the only ordering this protocol needs is
+*alerts preempt everything; long streams reserve; beacons yield*. Importance
+decides only who never defers (`!AL`). Everything else is decided by **length**,
+which is the actual physics: a 4-chunk note fails as `(1-p)⁴` while a beacon
+fails as `(1-p)`, so the long transmission is always the one worth protecting,
+and short traffic (chat, single frames) neither needs nor gets a reservation.
+
+#### Alternatives considered (and where they belong)
+
+Same-channel orthogonality in CSS has exactly three axes, and two of them are
+**logical channels** with the same cost structure as a frequency split:
+
+| axis | isolation | catch |
+|---|---|---|
+| **time** (this rule) | total, while respected | needs nothing — **chosen** |
+| SF split (beacons at SF10) | −16…−25 dB quasi-orthogonal | invisible to a single-demod receiver; CAD only sees its own SF |
+| IQ inversion | ~20 dB | same, and not exposed on DX-LR02 AT modules |
+| frequency split | ~60 dB+ | same, plus a new row in the flag-day table |
+| sync word | **none** — post-demod filter only | energy still collides; not an orthogonality axis |
+| same-SF SIC (Choir etc.) | — | SDR-class receivers; research |
+
+A single SX126x demodulates one (frequency, SF, IQ) tuple at a time, so every
+axis except time requires either a rendezvous schedule (the clock-sync problem
+TDMA has) or dedicated receive hardware. **Time is the only orthogonality a
+single-demodulator fleet gets for free.**
+
+If beacon traffic ever grows until deferral means chronic starvation, the
+growth path is an **asymmetric logical-channel split**: beacon sources transmit
+on a second logical channel and never listen there (no rendezvous needed), and
+the router grows a second receive radio. Between the two variants, the SF split
+is the better fit for this fleet — the DX-LR02 already changes SF via
+`AT+LEVEL` at boot, the frequency row of the §2 flag-day table does not move,
+and with measured levels (interferer −40 dBm, victim −53 dBm) an accidental
+overlap still leaves ~3 dB of margin at inter-SF isolation where same-SF
+capture kills the frame outright. Single-radio frequency hopping is rejected in
+either case: the retune is sub-millisecond but the rendezvous is a clock-sync
+problem, and it makes the one parameter whose mismatch is silent — §2 —
+dynamic.
+
 ## 9. Corruption handling (CRC off)
 
 CRC is **off**, so a collided/garbled packet is **not** rejected by the PHY. All
