@@ -332,9 +332,16 @@ seq  n          parity = data[0] XOR data[1] XOR ... XOR data[n-1]
   is short. The parity chunk is the full aligned size, with shorter chunks
   treated as zero-padded for the XOR. Reconstructing any of 0..n-2 is therefore
   exact. Reconstructing the **last** chunk additionally needs the note's total
-  length, which `!VA`'s `dur_ds` gives — so a receiver that lost the announce
-  can still repair any chunk except the last one. Say so in the UI rather than
-  silently producing a note that is a few frames too long.
+  length. `dur_ds` alone cannot give it — deciseconds are 200 ms granular, so
+  any frame count not divisible by 5 truncates (86 frames -> 34.4 -> 34 -> a
+  wrong 85 on the way back; live PTT hits this constantly). Recover it by
+  **crc32 trial** instead: the true last-chunk length is `k x frame-size` for
+  some `k <= chunk-size/frame-size`, so try each prefix of the reconstructed
+  chunk and accept the one whose whole-note crc32 matches `!VA`'s — at most a
+  few dozen crc32 runs over <=1.2 kB. Both fields ride the same announce, so
+  the availability story is unchanged: a receiver that lost the announce can
+  repair any chunk except the last one. Say so in the UI rather than silently
+  producing a note that is a few frames too long.
 - **A recovered chunk counts as held.** It is marked in the `!VN` bitmap and
   the note completes without asking. A receiver that repairs by parity and then
   also sends `!VN` has spent the parity for nothing.
