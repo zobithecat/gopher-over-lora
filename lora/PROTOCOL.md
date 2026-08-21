@@ -77,6 +77,43 @@ DX-LR02 `LEVEL = 12 − SF` (`L0=SF12 … L5=SF7`), so **SF9 = LEVEL 3**. The pa
 auto-sets it via `AT+LEVEL` on boot (NVS-guarded). ToA ≈ **200 ms** for a ~20 B
 packet at SF9 (preamble-dominated).
 
+### Changing a PHY parameter (flag day procedure)
+
+Every row in the table above is **fleet-wide and simultaneous**. A node whose
+PHY disagrees does not degrade — it goes silent, and it does so *without any
+diagnostic on either side*: no corrupt frames, no failed CRCs, nothing in a log
+except an absence. That is the most expensive failure this protocol has,
+because the symptom is indistinguishable from a dead radio, a bad antenna, a
+crashed task, or a node someone forgot to power on.
+
+So a PHY change is never made to find out whether it helps. It is measured
+first, and the measurement has to survive the confounds:
+
+1. **State the prediction before the run, in terms that can fail.** A coding
+   rate change moves two things in opposite directions: more parity corrects
+   more errors, and the longer frame is exposed for longer. Say which you
+   expect to win and by how much, or the result cannot disappoint you.
+2. **Interleave, do not compare across sessions.** Interference on this band is
+   not stationary — two E00↔TFF bursts of the same 215 B frame measured 13.3 %
+   and 0.0 % damage six hours apart, and the difference was 6–10 dB of RSSI,
+   not anything either side changed. Run A-B-A-B in one sitting.
+3. **Separate the populations first.** Damage (a frame arrived and failed its
+   check), loss (nothing arrived), and noise-locks (something arrived that was
+   never a frame — PHY CRC is off, and LoRa's explicit header has only a 4-bit
+   CRC, so roughly one false detection in sixteen is delivered as a random
+   payload). Summing them measures the band, not the change.
+4. **Agree a revert time before starting**, and revert on the clock rather than
+   on judgement. Both ends switching back independently is the same flag day
+   again, in the direction where nobody is watching.
+
+Sensitivity is not among the things a coding rate buys. CR corrects errors
+inside a frame that was already demodulated; the RSSI at which a link works is
+set by the noise floor and the spreading factor alone. At BW 125 kHz the floor
+is about −117 dBm, so SF9's −12.5 dB demodulation limit puts sensitivity near
+−129.5 dBm, and a link at −110 dBm already has ~19 dB of margin. Damage
+measured at −56 dBm — 73 dB above that limit — is not noise-limited and no
+coding rate will fix it.
+
 ### Regulatory profiles (v1.8)
 
 The table above is the **experiment** profile. Deployment uses the **legal** one.
