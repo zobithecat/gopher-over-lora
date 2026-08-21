@@ -79,7 +79,16 @@ packet at SF9 (preamble-dominated).
 
 ### Changing a PHY parameter (flag day procedure)
 
-Every row in the table above is **fleet-wide and simultaneous**. A node whose
+**One row is not like the others.** In explicit-header mode — which this fleet
+uses — the LoRa header carries the payload's coding rate, and the header itself
+is always coded at 4/8. A receiver therefore reads the CR out of each frame and
+decodes accordingly, so **coding rate is not a flag day**: one node may raise it
+alone, mixed traffic works, and the row is in the table to keep the fleet's
+airtime arithmetic aligned rather than because a mismatch causes deafness.
+Every other row *is* fleet-wide and simultaneous, and the rest of this section
+is about those.
+
+A node whose
 PHY disagrees does not degrade — it goes silent, and it does so *without any
 diagnostic on either side*: no corrupt frames, no failed CRCs, nothing in a log
 except an absence. That is the most expensive failure this protocol has,
@@ -90,9 +99,10 @@ So a PHY change is never made to find out whether it helps. It is measured
 first, and the measurement has to survive the confounds:
 
 1. **State the prediction before the run, in terms that can fail.** A coding
-   rate change moves two things in opposite directions: more parity corrects
-   more errors, and the longer frame is exposed for longer. Say which you
-   expect to win and by how much, or the result cannot disappoint you.
+   rate change, for instance, moves two things in opposite directions: more
+   parity corrects more errors, and the longer frame is exposed for longer. Say
+   which you expect to win and by how much, or the result cannot disappoint
+   you.
 2. **Interleave, do not compare across sessions.** Interference on this band is
    not stationary — two E00↔TFF bursts of the same 215 B frame measured 13.3 %
    and 0.0 % damage six hours apart, and the difference was 6–10 dB of RSSI,
