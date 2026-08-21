@@ -305,6 +305,70 @@ from the give-up path, where they extend the playable prefix; a repaired copy
 arriving first makes them irrelevant. Same direction as the note-level rule in
 §4.2 and D5: availability over integrity, integrity still attempted first.
 
+### 4.4a Parity chunk (v1.14, optional)
+
+A note of `n` chunks needs every one of them, so its success is `(1-p)^n` while
+a single text frame's is `(1-p)`. That is why voice degrades so much faster than
+messaging as a link worsens rather than proportionally with it. Measured
+E00 ⇄ TFF on 2026-08-21, 80 notes: **14.7 % of chunks arrived damaged and a
+further 13.8 % never arrived at all**, which put an 8 s note's first-try
+success near 26 %.
+
+**A sender MAY append one parity chunk: the XOR of all `n` data chunks.** Any
+single chunk that is lost or fails its CRC is then reconstructed by XOR-ing the
+parity with the others, and no repair round trip is needed at all.
+
+```
+seq  0 .. n-1   data
+seq  n          parity = data[0] XOR data[1] XOR ... XOR data[n-1]
+```
+
+- **`n` keeps meaning the data chunk count.** The parity chunk carries
+  `seq = n`, which is deliberately outside the `seq < n` range every existing
+  parser enforces: a receiver that does not implement parity **rejects the
+  frame with a stated reason** rather than mis-filing it, which is the property
+  an additive extension should have.
+- **Lengths.** Data chunks 0..n-2 are all the aligned chunk size; only the last
+  is short. The parity chunk is the full aligned size, with shorter chunks
+  treated as zero-padded for the XOR. Reconstructing any of 0..n-2 is therefore
+  exact. Reconstructing the **last** chunk additionally needs the note's total
+  length. `dur_ds` alone cannot give it — deciseconds are 200 ms granular, so
+  any frame count not divisible by 5 truncates (86 frames -> 34.4 -> 34 -> a
+  wrong 85 on the way back; live PTT hits this constantly). Recover it by
+  **crc32 trial** instead: the true last-chunk length is `k x frame-size` for
+  some `k <= chunk-size/frame-size`, so try each prefix of the reconstructed
+  chunk and accept the one whose whole-note crc32 matches `!VA`'s — at most a
+  few dozen crc32 runs over <=1.2 kB. Both fields ride the same announce, so
+  the availability story is unchanged: a receiver that lost the announce can
+  repair any chunk except the last one. Say so in the UI rather than silently
+  producing a note that is a few frames too long.
+- **A recovered chunk counts as held.** It is marked in the `!VN` bitmap and
+  the note completes without asking. A receiver that repairs by parity and then
+  also sends `!VN` has spent the parity for nothing.
+- **`n = 1` is a special case**: the XOR of one chunk is that chunk, so parity
+  degenerates to a plain duplicate at 100 % overhead. Sending it is a policy
+  choice for that one case (a 2 s 700C alert is exactly one chunk), not a bug.
+- **Two damaged chunks are past it.** Parity recovers one. Beyond that the
+  existing `!VN` path applies unchanged, and §4.4's two rounds still bound it.
+
+**Cost, and what it buys** (measured per-chunk failure 28.5 %, 8 s note):
+
+| | chunks | channel, ttl 1 | first-try success | expected `!VN` rounds |
+|---|---|---|---|---|
+| 700C, no parity | 4 | 9.97 s | 26 % | 0.74 |
+| 700C, parity | **5** | **12.5 s** | **56 %** | **0.44** |
+
+The airtime column understates it. A broadcast repair is not one re-send: the
+requesters' `!VN` is deferred across the §4.4 slot window — up to sixteen slots
+of a chunk's ToA, about **20 s** for a 215 B chunk — before the sender can even
+coalesce and answer. Removing a repair round removes that latency too, so the
+25 % is bought back whenever it prevents one.
+
+**`VOICE_MAX_CHUNKS` does not move.** At the 8 s cap, 700C is 4 data + 1 parity
+= 5 and C2-1200 is 7 + 1 = 8, which is exactly the existing ceiling. That is a
+coincidence worth writing down rather than relying on: if the note cap, the
+codec set, or the `len` cap changes, this is the first thing that breaks.
+
 ### 4.5 Yield
 
 An active real alert (`!AL`, non-drill, not cleared) **pauses** chunk streams
