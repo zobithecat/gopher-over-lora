@@ -185,6 +185,30 @@ not a checksum**: per-frame integrity belongs to the PHY CRC (DOCTRINE D2), whic
 stays off until the DX-LR02 retires. Damage *inside* a frame is therefore
 undetected today; document content is covered end-to-end by `!GR` (§5) instead.
 
+**Line terminator.** A receiver MUST strip trailing `CR`, `LF` and `NUL` from a
+frame before parsing it. A sender SHOULD NOT append one — but both kinds are on
+the air and neither is a defect. This mesh began on transparent UART modems,
+where `\n` *is* the frame delimiter and omitting it means the line never ends;
+on a packet radio the packet boundary is already the frame, so the same byte
+arrives as payload instead. The DX-LR02 nodes cannot drop it and the SX1262
+nodes have no use for it, so the obligation belongs to the receiver.
+
+Unstripped, the byte lands in the frame's **last field** — the one every L1 type
+takes verbatim (§5). The damage is asymmetric, and that is what makes it quiet: a
+numeric field survives, because both `String::toInt()` and Python's `int()` stop
+at the newline, while a string comparison or an id lookup fails. `"1240\n"`
+parses as 1240, but `"GET\n" != "GET"` and an `art_id` misses. The symptom is a
+frame type that half works, so the search starts in the handler rather than in
+the framing.
+
+Measured on air 2026-08-15: the T-Deck appends `\n` to every line it transmits,
+which turned `[SOF]` into `[SOF]\n` and dropped every chat message from that node
+as an orphan until the router began stripping. Senders that reject the byte
+instead — `check_sendable`, `lora_link_send_line_ttl` — are conforming; the rule
+binds receivers, not them. A sender that does append it should still count the
+byte against the ≤ 60 B line budget (§5), which a chunker that appends *after*
+splitting will overshoot by one.
+
 ---
 
 ## 5. Message classes & types  (the `<original-line>`)
