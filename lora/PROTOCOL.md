@@ -9,15 +9,23 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.10** — _2026-08-15 (book plane `!B*`: long documents move a
+**Protocol version: v1.15** — _2026-08-21 (beacon deferral §8a: streams
+reserve the channel, beacons yield — fleet-flashed 2026-08-24)._
+
+**v1.14** — _2026-08-21 (voice XOR parity chunk: a lost chunk costs no
+round trip — `VOICE.md`)._
+
+**v1.13** — _2026-08-20 (`!VA` caption + `!VT` full-text frames; crc16
+CCITT-FALSE, ttl-zeroed, BE — pinned by golden vectors)._
+
+**v1.12** — _2026-08-19 (voice plane: `!VA`/`!VN` control + 0xC2 binary
+chunk class, dual bearer — `VOICE.md`)._
+
+**v1.11** — _2026-08-19 (router plane `!RB`: multi-router cells,
+RSSI-based selection and handover, addressed pulls)._
+
+**v1.10** — _2026-08-15 (book plane `!B*`: long documents move a
 page at a time, pulled by the reader)._
-
-**v1.9** — _2026-08-14 (`!AL` gains `mtype=T`: drill-vs-real is
-a field, not a string in the instruction text)._
-
-**v1.8** — _2026-08-13 (Delivery release: `!AL` alerts go live,
-`!GA` gains a monotonic `seq`, `!GR`/`!GN` selective repair, airtime-honest pacing,
-hop-adaptive reply ttl, deterministic reply slots, regulatory profiles)._
 
 Design decisions above this spec live in [`DOCTRINE.md`](DOCTRINE.md) (D1–D5); the
 disposition of every audit finding is in [`06-v1.8-plan.md`](06-v1.8-plan.md).
@@ -283,6 +291,16 @@ the current inbox. `!GA` therefore carries a 4th field:
   `title` is the last field and may contain tabs; anything appended there would
   surface as garbage in old receivers' headline text.)
 
+- **v1.11 — `seq` is scoped to the announcing `src`.** With two routers on one
+  floor each running its own persisted counter, a single global greater-seq rule
+  silently discards a *genuinely new* rev announced by whichever router happens
+  to hold the lower counter (split-brain: which router answers first decides
+  whether the fleet sees the update). Receivers therefore track `(rev, seq)`
+  **per envelope `src`** and apply the greater-seq rule within one router's
+  announcements only. A device with a home router (§5 Router plane) follows its
+  home's announcements; on handover it adopts the new home's tracked state and
+  pulls `!GL`/`!BL` if the revs differ.
+
 ### Headline menu request — `!GL`  (v1.6, live)
 
 The news feed is otherwise **push-only**: headlines go out when the gopher
@@ -368,7 +386,7 @@ preempts document streams**.
 
 | field | meaning |
 |-------|---------|
-| `alert_id` | base36, issued by the router (same counter discipline as `!GA` `seq`) |
+| `alert_id` | base36, issued by the router (same counter discipline as `!GA` `seq`). **v1.11:** prefixed with the router's 2-char namespace `ns` (§5 Router plane), e.g. `K71A` — globally unique across routers; still an **opaque string** on the wire, `ref` matches the full id |
 | `mtype` | `A` = alarm · `U` = update · `C` = cancel · **`T` = drill (v1.9)** |
 | `sev` | 0–9. Drives UI強도 and queue priority |
 | `area` | floor/zone code; `0` = whole building |
@@ -491,6 +509,98 @@ check names it on the first repair. (2026-08-16)
 - Keep reading position **local**. Syncing it would spend uplink — the scarce
   direction (D3) — on something only that device cares about.
 - No prefetch, no whole-book download, no background paging.
+
+### Router plane — `!RB` + addressed pulls  (v1.11, live)
+
+Two edge routers on one floor, **both serving**. Without this plane that
+configuration has three pathologies: every pull is answered twice (colliding
+streams, repair storms), the two persisted `seq` counters split-brain revision
+ordering (fixed above — per-`src` scoping), and two alert counters can issue the
+same `alert_id` for different alerts, making a later `C` cancel ambiguous — in
+the channel this protocol exists for, "the wrong alert got cancelled" is
+disqualifying. The fix is deliberately **not** cellular: no JOIN/LEAVE, no
+router-side per-device state, no router-to-router link. Selection lives entirely
+in the device; the routers just say who they are.
+
+What makes handover nearly free is already in v1.10: pulls are stateless and
+every document identity is upstream-derived (`rev`, `art_id`, `book_id`, `cid`,
+byte-identical chunkers), so two routers on one shelf emit **interchangeable
+frames**. Switching routers is a client-side readdress — a page started from
+router A repairs its holes from router B with an ordinary `!BN`.
+
+#### Beacon — `!RB`
+
+```
+!RB\t<caps>\t<ns>\t<news_rev>\t<book_rev>\t<lat>\t<lon>\t<floor>\t<room>
+```
+
+| field | meaning |
+|-------|---------|
+| *(router id)* | **the envelope `src`** — no field needed: beacons are **always ttl=1**, so `src` is the router you are hearing. ttl=1 is load-bearing: the RSSI of a relayed frame is the *relay's* RSSI, so a beacon that crossed a hop would poison selection. "Hearable beacon" ≡ "directly usable router". |
+| `caps` | services this router answers: subset of `N` (news) `B` (books) `A` (alerts), e.g. `NBA`; `-` = relay/rx-only |
+| `ns` | the router's 2-char base36 **alert namespace** (below) |
+| `news_rev` / `book_rev` | current revisions, `-` = none. Doubles as a **change hint**: a device that sees its home's rev move may pull `!GL`/`!BL` at once instead of waiting for a push |
+| `lat` `lon` | WGS-84 decimal degrees, `-` = no fix |
+| `floor` | short token (`3`, `B1`), `-` indoors-unknown |
+| `room` | **last field**, freeform (`301`, `서편홀`), `-` — with floor, the indoor-position seed for shelter navigation |
+
+Interval **60 s ± 10 s jitter**. A full line is ~49 B ≈ 0.4 s ToA per minute
+per router — under 1 % duty.
+
+#### Addressed pulls
+
+Every pull gains an **optional trailing `<router>` field** — the envelope-`src`
+id of the chosen router, or `*`:
+
+```
+!GL\t<have_rev>[\t<router>]        !BL\t<have_rev>[\t<router>]
+!GQ\t<art_id>[\t<router>]          !BQ\t<book_id>\t<page>[\t<router>]
+!GN\t<art_id>\t<bitmap>[\t<router>]  !BN\t<book_id>\t<page>\t<bitmap>[\t<router>]
+```
+
+- Absent = `*` — a v1.10 device keeps working unchanged.
+- A router serves a pull **iff** the field is its own id, `*`, or absent.
+- None of these frames had a tab-tolerant last field, so appending is safe (the
+  same test that keeps `seq` out of `!GH`).
+- Migration: a v1.10 *router* ignores the extra field and answers everything —
+  that is just today's duplicate-reply behavior, tolerable until both routers
+  are upgraded in the same maintenance window.
+- **`*` pulls in a multi-router cell** use the §8 deferred slots with
+  `slot = FNV1a(router id) mod 4`, and a router **cancels its queued reply**
+  when, before its slot fires, it hears another router's reply header
+  (`!GA`/`!GR`/`!BC`/`!BR`) for the same object. Addressed pulls skip the slot
+  (reply hold only) — the device already picked its server.
+
+#### Alert namespace — `ns`
+
+`alert_id = <ns><counter36>` (e.g. `K71A`), where
+`ns = FNV1a(stable host identity) mod 36²` rendered as 2 base36 chars. The
+recommended identity is the **tailscale hostname** — unique in the tailnet by
+construction, survives reinstalls, and a human can trace `K7` back to a machine.
+`!AL` is unchanged on the wire: ids were always opaque, `ref` matches the full
+string, and a cancel issued from a *different* router than the origin carries
+the origin's namespace inside the id it references.
+
+Collision odds for two routers are ≈ 0.08 %, and the failure is observable:
+every router broadcasts its `ns` in `!RB`, and one that hears **its own `ns`
+under a foreign `src`** bumps a local salt, re-derives, and logs loudly. The
+pair heals without configuration.
+
+#### Device selection policy  (normative — three device codebases must agree)
+
+- Keep a per-router **EWMA of `!RB` RSSI, α = 0.3**. Passive RX only — never
+  scan actively.
+- **Home** = highest EWMA. Switch only when a candidate exceeds the home by
+  **6 dB on 3 consecutive candidate beacons** — hysteresis against ping-pong on
+  the floor boundary.
+- **Home lost** = 3 beacon intervals with no `!RB` **or** 2 consecutive
+  unanswered pulls → reselect immediately among routers heard within the last
+  3 intervals.
+- **Handover** = readdress subsequent pulls to the new home; adopt its
+  `(rev, seq)` state; pull `!GL`/`!BL` if revs differ; repair in-flight page
+  holes with `!BN` to the new home.
+- Alerts are **never** filtered by home — every alert from every router is
+  displayed and relayed regardless of association.
 
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
@@ -753,7 +863,7 @@ drops the sender's next chunk (tried, reverted).
 
 ---
 
-### 8a. Beacon deferral — streams reserve, beacons yield (proposed v1.15)
+### 8a. Beacon deferral — streams reserve, beacons yield (v1.15, live)
 
 Measured on 2026-08-21, E00 ⇄ TFF: periodic telemetry (`CS`) went out every
 ~10.4 s while an 8 s voice note occupies ~10 s of channel — so on average
@@ -923,6 +1033,33 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.15 · 2026-08-21** — **Beacon deferral** (§8a, PR #18). Streams reserve
+  the channel (`!VA`/`!GR`/`!BR` imply an airtime estimate, stream frames
+  refresh it); autonomous beacons (`HB`, `CS`, `!RB`) yield, capped at one own
+  period — the un-authed-announce DoS bound. Motivated by a 52-min capture:
+  P10's CS telemetry landed inside nearly every voice note and captured over
+  it at +12–16 dB. Implemented fleet-wide 2026-08-24 (E00 native; P10 daemon
+  `pager hold` + firmware; P11 autonomous firmware observation).
+- **v1.14 · 2026-08-21** — **Voice XOR parity chunk** (`seq = n`, PR #17,
+  `VOICE.md`): any single lost chunk of a note is recovered locally — no
+  repair round trip.
+- **v1.13 · 2026-08-20** — **`!VA` caption + `!VT` full text** (PRs #14/#15,
+  `VOICE.md`): the text half of a voice note reaches nodes the audio cannot.
+  crc16 pinned CCITT-FALSE, ttl-zeroed, stored BE, with golden vectors
+  (`vectors/voice/`, PR #12).
+- **v1.12 · 2026-08-19** — **Voice plane** (PR #9, `VOICE.md`): async voice
+  notes and guidance clips over both bearers — `!VA`/`!VN` text control plus
+  the one binary frame class (magic 0xC2), Codec2 700C/1200.
+- **v1.11 · 2026-08-19** — **Router plane** (§5). Two routers on one
+  floor both serve: `!RB` beacon (ttl=1; caps, alert namespace, revs, position
+  with floor/room for indoor navigation), an optional trailing `<router>` field
+  on every pull, `seq` scoped per announcing `src` (kills the two-counter
+  split-brain), `alert_id` namespaced by a hash of the router's tailscale
+  hostname with beacon-driven collision self-healing, and a normative RSSI
+  selection policy (EWMA α=0.3, +6 dB × 3 beacons hysteresis, 3-interval /
+  2-timeout loss rule). Handover is a client-side readdress — document
+  identity was already router-agnostic (v1.10), so chunks from either router
+  are interchangeable. Live: E00 + P10 serve and beacon; the T-Deck sends addressed pulls (observed on air 2026-08-21).
 - **v1.10 · 2026-08-15** — **Book plane `!B*`** (§5). Long documents move a
   **page** at a time, pulled by the reader, because streaming a novel the way
   `!GQ` streams an article would hold the channel for hours and leave no room
