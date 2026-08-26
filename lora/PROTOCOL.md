@@ -80,6 +80,53 @@ DX-LR02 `LEVEL = 12 − SF` (`L0=SF12 … L5=SF7`), so **SF9 = LEVEL 3**. The pa
 auto-sets it via `AT+LEVEL` on boot (NVS-guarded). ToA ≈ **200 ms** for a ~20 B
 packet at SF9 (preamble-dominated).
 
+### Changing a PHY parameter (flag day procedure)
+
+**One row is not like the others.** In explicit-header mode — which this fleet
+uses — the LoRa header carries the payload's coding rate, and the header itself
+is always coded at 4/8. A receiver therefore reads the CR out of each frame and
+decodes accordingly, so **coding rate is not a flag day**: one node may raise it
+alone, mixed traffic works, and the row is in the table to keep the fleet's
+airtime arithmetic aligned rather than because a mismatch causes deafness.
+Every other row *is* fleet-wide and simultaneous, and the rest of this section
+is about those.
+
+A node whose
+PHY disagrees does not degrade — it goes silent, and it does so *without any
+diagnostic on either side*: no corrupt frames, no failed CRCs, nothing in a log
+except an absence. That is the most expensive failure this protocol has,
+because the symptom is indistinguishable from a dead radio, a bad antenna, a
+crashed task, or a node someone forgot to power on.
+
+So a PHY change is never made to find out whether it helps. It is measured
+first, and the measurement has to survive the confounds:
+
+1. **State the prediction before the run, in terms that can fail.** A coding
+   rate change, for instance, moves two things in opposite directions: more
+   parity corrects more errors, and the longer frame is exposed for longer. Say
+   which you expect to win and by how much, or the result cannot disappoint
+   you.
+2. **Interleave, do not compare across sessions.** Interference on this band is
+   not stationary — two E00↔TFF bursts of the same 215 B frame measured 13.3 %
+   and 0.0 % damage six hours apart, and the difference was 6–10 dB of RSSI,
+   not anything either side changed. Run A-B-A-B in one sitting.
+3. **Separate the populations first.** Damage (a frame arrived and failed its
+   check), loss (nothing arrived), and noise-locks (something arrived that was
+   never a frame — PHY CRC is off, and LoRa's explicit header has only a 4-bit
+   CRC, so roughly one false detection in sixteen is delivered as a random
+   payload). Summing them measures the band, not the change.
+4. **Agree a revert time before starting**, and revert on the clock rather than
+   on judgement. Both ends switching back independently is the same flag day
+   again, in the direction where nobody is watching.
+
+Sensitivity is not among the things a coding rate buys. CR corrects errors
+inside a frame that was already demodulated; the RSSI at which a link works is
+set by the noise floor and the spreading factor alone. At BW 125 kHz the floor
+is about −117 dBm, so SF9's −12.5 dB demodulation limit puts sensitivity near
+−129.5 dBm, and a link at −110 dBm already has ~19 dB of margin. Damage
+measured at −56 dBm — 73 dB above that limit — is not noise-limited and no
+coding rate will fix it.
+
 ### Regulatory profiles (v1.8)
 
 The table above is the **experiment** profile. Deployment uses the **legal** one.
@@ -810,6 +857,88 @@ a pre-forward *hold* on the relay — it makes the relay deaf during a burst and
 drops the sender's next chunk (tried, reverted).
 
 ---
+
+### 8a. Beacon deferral — streams reserve, beacons yield (proposed v1.15)
+
+Measured on 2026-08-21, E00 ⇄ TFF: periodic telemetry (`CS`) went out every
+~10.4 s while an 8 s voice note occupies ~10 s of channel — so on average
+**1.6 beacons landed inside every long note**, and the beacon source arrived
+12–16 dB hotter than the note's chunks, winning every capture. Two of the four
+damaged frames in that day's burst carried its signature. This is structural,
+not bad luck.
+
+The fix is one rule, because the protocol already carries everything it needs:
+every long stream **announces itself before transmitting** — `!VA` (n, codec,
+dur), `!GR` (n), `!BR` (n) — and those announces flood further than the streams
+they precede.
+
+**The rule.** A node that hears a stream announce SHOULD defer **beacon-class**
+transmissions — `HB`, `CS`, `!RB`, and any other periodic unsolicited frame —
+for the stream's estimated airtime:
+
+```
+reserve_s ≈ n × ToA(full frame) × (1 + 1.3 × ttl)      initial estimate
+```
+
+and while the stream is audibly in progress, each received frame of it
+**renews** the reservation by `3 × ToA(that frame)`. Renewal, not just the
+precomputed window, is what makes this robust: a stream paused by an alert
+(§4.5-style yield) holds its reservation only while it is actually resuming.
+
+**Bounds, all MUST:**
+
+- **A beacon defers at most one of its own periods.** If deferral would push a
+  beacon past a full period, send it anyway. This is not politeness — it is the
+  **denial-of-service boundary**: announces are unauthenticated (DOCTRINE D5),
+  so without this cap a forged stream of `!VA` lines silences every beacon on
+  the mesh indefinitely. With it, the worst an attacker buys is halved beacon
+  cadence.
+- **`!AL` never defers and is never deferred to.** An evacuation instruction
+  outranks anybody's stream, in both directions.
+- **Replies and repairs never defer.** They are part of a stream's own
+  protocol and §8 already times them.
+
+Nodes that do not implement this behave exactly as today — the rule is purely
+additive, needs no new frame, no negotiation, and no shared state.
+
+**Priority, stated once:** the only ordering this protocol needs is
+*alerts preempt everything; long streams reserve; beacons yield*. Importance
+decides only who never defers (`!AL`). Everything else is decided by **length**,
+which is the actual physics: a 4-chunk note fails as `(1-p)⁴` while a beacon
+fails as `(1-p)`, so the long transmission is always the one worth protecting,
+and short traffic (chat, single frames) neither needs nor gets a reservation.
+
+#### Alternatives considered (and where they belong)
+
+Same-channel orthogonality in CSS has exactly three axes, and two of them are
+**logical channels** with the same cost structure as a frequency split:
+
+| axis | isolation | catch |
+|---|---|---|
+| **time** (this rule) | total, while respected | needs nothing — **chosen** |
+| SF split (beacons at SF10) | −16…−25 dB quasi-orthogonal | invisible to a single-demod receiver; CAD only sees its own SF |
+| IQ inversion | ~20 dB | same, and not exposed on DX-LR02 AT modules |
+| frequency split | ~60 dB+ | same, plus a new row in the flag-day table |
+| sync word | **none** — post-demod filter only | energy still collides; not an orthogonality axis |
+| same-SF SIC (Choir etc.) | — | SDR-class receivers; research |
+
+A single SX126x demodulates one (frequency, SF, IQ) tuple at a time, so every
+axis except time requires either a rendezvous schedule (the clock-sync problem
+TDMA has) or dedicated receive hardware. **Time is the only orthogonality a
+single-demodulator fleet gets for free.**
+
+If beacon traffic ever grows until deferral means chronic starvation, the
+growth path is an **asymmetric logical-channel split**: beacon sources transmit
+on a second logical channel and never listen there (no rendezvous needed), and
+the router grows a second receive radio. Between the two variants, the SF split
+is the better fit for this fleet — the DX-LR02 already changes SF via
+`AT+LEVEL` at boot, the frequency row of the §2 flag-day table does not move,
+and with measured levels (interferer −40 dBm, victim −53 dBm) an accidental
+overlap still leaves ~3 dB of margin at inter-SF isolation where same-SF
+capture kills the frame outright. Single-radio frequency hopping is rejected in
+either case: the retune is sub-millisecond but the rendezvous is a clock-sync
+problem, and it makes the one parameter whose mismatch is silent — §2 —
+dynamic.
 
 ## 9. Corruption handling (CRC off)
 

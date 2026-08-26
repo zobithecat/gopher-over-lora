@@ -1,0 +1,25 @@
+# T-Deck voice ground truth - codec C2-1200 (VOICE.md v1.12, re-cut for v4.2 alignment)
+# clip: alert-01, Piper ko_KR-kss-medium, 8 kHz, c2enc 1200 (codec2 1.2.0), raw frames.
+# 50 frames x 6 B = 300 B = 2.00 s. Chunked 198 + 102: 33 + 17 WHOLE frames each.
+# The original 200+100 cut violated the section-4.2 40 ms alignment rule (33.33
+# frames) - harmless to wire reassembly, fatal to per-chunk prefix playback. Found
+# in E00's PR #12 review; the T-Deck TX chunker had the same bug and is fixed.
+# crc32(payload) = 44A95D8F   vid = 5D8F   src=TFF(54FF) dst=P10(5010)
+# ttl=1 round=0 codec=0   crc16(ttl zeroed) stored BIG-ENDIAN: seq0=8DFF seq1=D979
+
+VA_LINE	!VA	GSF	IHB	2	0	K	J1UAHB
+
+FRAME0_213B_HEX
+c21001ff5410508f5d000200c66275b1255c584276bf502fcadafc795086309a
+f2964068d05278e011977ee17c7035f8302b1f80a37fe6d470ad67d718c3fbad
+00d6ecfe9f8f440896c2b5f6de351cda7a5538935ec47dd0aace18d8a3f0a37f
+46d77ca9236186e36d35a3f392ffa96b82fc301a55edd1d50efaffa76740b2de
+b49f149b36633ca26305f8edf639207090d0fc5923e4bad1b3a625a06eee8d49
+a7824235d3ed6442fcc035f3e4b1bed1f09202ce92ec7bdb66f77894aa6e25dc
+cc1a53e8624674f2bdd1d24ce067819485ae248dff
+
+FRAME1_117B_HEX
+c21001ff5410508f5d01020066876d3e227e22bc70be227f06b4ff1e261c0615
+8feb870e28eab3bd60ed78e6f23c250f40c8fe30be0f10f8f83c6c07b4ce7999
+6ce0e4e37bd96d63e6d3f8e00e5754deb21e8981e4d2757032a13cc1f1f93107
+8ec1fc75378064c1fc70347de4c1fc7037b982d979
