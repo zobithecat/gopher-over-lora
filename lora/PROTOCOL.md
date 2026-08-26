@@ -209,6 +209,28 @@ binds receivers, not them. A sender that does append it should still count the
 byte against the ≤ 60 B line budget (§5), which a chunker that appends *after*
 splitting will overshoot by one.
 
+**And a receiver must not depend on the terminator either.** The rule above has a
+mirror image, and it is the more expensive half. On a **transparent UART modem**
+(the DX-LR02 nodes) the radio hands the host a byte stream with no packet
+boundary in it, so a receiver that splits only on `CR`/`LF` is silently relying on
+the *sender* to have appended one. Against a packet-radio sender that correctly
+omits it, consecutive packets **concatenate into one line**:
+
+```
+!FAN\t*\tGET                    ← wanted
+!FAN\t*\tGETR|P10|4112873719|3|CS ifft=…   ← what the parser actually saw
+```
+
+The command was dropped as an unknown `cmd`, because the next frame had become
+part of the last field. Measured on air 2026-08-16, E00 → F00.
+
+A UART-attached receiver therefore frames on an **idle gap**: at 9600 baud the
+bytes within one frame arrive ~1 ms apart, while consecutive packets are
+separated by at least one ToA (≥ 200 ms at SF9), so ~20 ms of silence separates
+them by three orders of magnitude. Terminators, when present, still end a line —
+the gap is the floor, not a replacement. Packet-radio receivers get this for
+free: there, one packet *is* one line.
+
 ---
 
 ## 5. Message classes & types  (the `<original-line>`)
