@@ -9,18 +9,23 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.11 (proposed)** — _2026-08-19 (router plane `!RB`:
-multi-router cells, RSSI-based selection and handover, addressed pulls)._
+**Protocol version: v1.15** — _2026-08-21 (beacon deferral §8a: streams
+reserve the channel, beacons yield — fleet-flashed 2026-08-24)._
+
+**v1.14** — _2026-08-21 (voice XOR parity chunk: a lost chunk costs no
+round trip — `VOICE.md`)._
+
+**v1.13** — _2026-08-20 (`!VA` caption + `!VT` full-text frames; crc16
+CCITT-FALSE, ttl-zeroed, BE — pinned by golden vectors)._
+
+**v1.12** — _2026-08-19 (voice plane: `!VA`/`!VN` control + 0xC2 binary
+chunk class, dual bearer — `VOICE.md`)._
+
+**v1.11** — _2026-08-19 (router plane `!RB`: multi-router cells,
+RSSI-based selection and handover, addressed pulls)._
 
 **v1.10** — _2026-08-15 (book plane `!B*`: long documents move a
 page at a time, pulled by the reader)._
-
-**v1.9** — _2026-08-14 (`!AL` gains `mtype=T`: drill-vs-real is
-a field, not a string in the instruction text)._
-
-**v1.8** — _2026-08-13 (Delivery release: `!AL` alerts go live,
-`!GA` gains a monotonic `seq`, `!GR`/`!GN` selective repair, airtime-honest pacing,
-hop-adaptive reply ttl, deterministic reply slots, regulatory profiles)._
 
 Design decisions above this spec live in [`DOCTRINE.md`](DOCTRINE.md) (D1–D5); the
 disposition of every audit finding is in [`06-v1.8-plan.md`](06-v1.8-plan.md).
@@ -505,7 +510,7 @@ check names it on the first repair. (2026-08-16)
   direction (D3) — on something only that device cares about.
 - No prefetch, no whole-book download, no background paging.
 
-### Router plane — `!RB` + addressed pulls  (v1.11, proposed)
+### Router plane — `!RB` + addressed pulls  (v1.11, live)
 
 Two edge routers on one floor, **both serving**. Without this plane that
 configuration has three pathologies: every pull is answered twice (colliding
@@ -858,7 +863,7 @@ drops the sender's next chunk (tried, reverted).
 
 ---
 
-### 8a. Beacon deferral — streams reserve, beacons yield (proposed v1.15)
+### 8a. Beacon deferral — streams reserve, beacons yield (v1.15, live)
 
 Measured on 2026-08-21, E00 ⇄ TFF: periodic telemetry (`CS`) went out every
 ~10.4 s while an 8 s voice note occupies ~10 s of channel — so on average
@@ -1028,7 +1033,24 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
-- **v1.11 · 2026-08-19 (proposed)** — **Router plane** (§5). Two routers on one
+- **v1.15 · 2026-08-21** — **Beacon deferral** (§8a, PR #18). Streams reserve
+  the channel (`!VA`/`!GR`/`!BR` imply an airtime estimate, stream frames
+  refresh it); autonomous beacons (`HB`, `CS`, `!RB`) yield, capped at one own
+  period — the un-authed-announce DoS bound. Motivated by a 52-min capture:
+  P10's CS telemetry landed inside nearly every voice note and captured over
+  it at +12–16 dB. Implemented fleet-wide 2026-08-24 (E00 native; P10 daemon
+  `pager hold` + firmware; P11 autonomous firmware observation).
+- **v1.14 · 2026-08-21** — **Voice XOR parity chunk** (`seq = n`, PR #17,
+  `VOICE.md`): any single lost chunk of a note is recovered locally — no
+  repair round trip.
+- **v1.13 · 2026-08-20** — **`!VA` caption + `!VT` full text** (PRs #14/#15,
+  `VOICE.md`): the text half of a voice note reaches nodes the audio cannot.
+  crc16 pinned CCITT-FALSE, ttl-zeroed, stored BE, with golden vectors
+  (`vectors/voice/`, PR #12).
+- **v1.12 · 2026-08-19** — **Voice plane** (PR #9, `VOICE.md`): async voice
+  notes and guidance clips over both bearers — `!VA`/`!VN` text control plus
+  the one binary frame class (magic 0xC2), Codec2 700C/1200.
+- **v1.11 · 2026-08-19** — **Router plane** (§5). Two routers on one
   floor both serve: `!RB` beacon (ttl=1; caps, alert namespace, revs, position
   with floor/room for indoor navigation), an optional trailing `<router>` field
   on every pull, `seq` scoped per announcing `src` (kills the two-counter
@@ -1037,7 +1059,7 @@ only live in a superseded file stop being read.
   selection policy (EWMA α=0.3, +6 dB × 3 beacons hysteresis, 3-interval /
   2-timeout loss rule). Handover is a client-side readdress — document
   identity was already router-agnostic (v1.10), so chunks from either router
-  are interchangeable. Device implementations pending.
+  are interchangeable. Live: E00 + P10 serve and beacon; the T-Deck sends addressed pulls (observed on air 2026-08-21).
 - **v1.10 · 2026-08-15** — **Book plane `!B*`** (§5). Long documents move a
   **page** at a time, pulled by the reader, because streaming a novel the way
   `!GQ` streams an article would hold the channel for hours and leave no room
