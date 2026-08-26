@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.15** — _2026-08-21 (beacon deferral §8a: streams
+**Protocol version: v1.16** — _2026-08-24 (§4 line terminator: receivers
+strip trailing CR/LF/NUL and never depend on them — UART receivers frame
+on the idle gap)._
+
+**v1.15** — _2026-08-21 (beacon deferral §8a: streams
 reserve the channel, beacons yield — fleet-flashed 2026-08-24)._
 
 **v1.14** — _2026-08-21 (voice XOR parity chunk: a lost chunk costs no
@@ -192,6 +196,52 @@ stop it — accidental defence, not designed defence. This is **grammar validati
 not a checksum**: per-frame integrity belongs to the PHY CRC (DOCTRINE D2), which
 stays off until the DX-LR02 retires. Damage *inside* a frame is therefore
 undetected today; document content is covered end-to-end by `!GR` (§5) instead.
+
+**Line terminator.** A receiver MUST strip trailing `CR`, `LF` and `NUL` from a
+frame before parsing it. A sender SHOULD NOT append one — but both kinds are on
+the air and neither is a defect. This mesh began on transparent UART modems,
+where `\n` *is* the frame delimiter and omitting it means the line never ends;
+on a packet radio the packet boundary is already the frame, so the same byte
+arrives as payload instead. The DX-LR02 nodes cannot drop it and the SX1262
+nodes have no use for it, so the obligation belongs to the receiver.
+
+Unstripped, the byte lands in the frame's **last field** — the one every L1 type
+takes verbatim (§5). The damage is asymmetric, and that is what makes it quiet: a
+numeric field survives, because both `String::toInt()` and Python's `int()` stop
+at the newline, while a string comparison or an id lookup fails. `"1240\n"`
+parses as 1240, but `"GET\n" != "GET"` and an `art_id` misses. The symptom is a
+frame type that half works, so the search starts in the handler rather than in
+the framing.
+
+Measured on air 2026-08-15: the T-Deck appends `\n` to every line it transmits,
+which turned `[SOF]` into `[SOF]\n` and dropped every chat message from that node
+as an orphan until the router began stripping. Senders that reject the byte
+instead — `check_sendable`, `lora_link_send_line_ttl` — are conforming; the rule
+binds receivers, not them. A sender that does append it should still count the
+byte against the ≤ 60 B line budget (§5), which a chunker that appends *after*
+splitting will overshoot by one.
+
+**And a receiver must not depend on the terminator either.** The rule above has a
+mirror image, and it is the more expensive half. On a **transparent UART modem**
+(the DX-LR02 nodes) the radio hands the host a byte stream with no packet
+boundary in it, so a receiver that splits only on `CR`/`LF` is silently relying on
+the *sender* to have appended one. Against a packet-radio sender that correctly
+omits it, consecutive packets **concatenate into one line**:
+
+```
+!FAN\t*\tGET                    ← wanted
+!FAN\t*\tGETR|P10|4112873719|3|CS ifft=…   ← what the parser actually saw
+```
+
+The command was dropped as an unknown `cmd`, because the next frame had become
+part of the last field. Measured on air 2026-08-16, E00 → F00.
+
+A UART-attached receiver therefore frames on an **idle gap**: at 9600 baud the
+bytes within one frame arrive ~1 ms apart, while consecutive packets are
+separated by at least one ToA (≥ 200 ms at SF9), so ~20 ms of silence separates
+them by three orders of magnitude. Terminators, when present, still end a line —
+the gap is the floor, not a replacement. Packet-radio receivers get this for
+free: there, one packet *is* one line.
 
 ---
 
@@ -1033,6 +1083,12 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.16 · 2026-08-24** — **Line terminator rule** (§4, PR #19). Receivers
+  MUST strip trailing CR/LF/NUL before parsing and MUST NOT depend on a
+  terminator to frame — transparent-UART receivers frame on the idle gap
+  (≥ ~20 ms at 9600 baud vs ~1 ms intra-frame). Two measured incidents:
+  `[SOF]\n` orphaning every T-Deck chat line (2026-08-15), and E00→F00
+  packets concatenating into one line at the fan controller (2026-08-16).
 - **v1.15 · 2026-08-21** — **Beacon deferral** (§8a, PR #18). Streams reserve
   the channel (`!VA`/`!GR`/`!BR` imply an airtime estimate, stream frames
   refresh it); autonomous beacons (`HB`, `CS`, `!RB`) yield, capped at one own
