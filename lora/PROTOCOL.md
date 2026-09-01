@@ -89,9 +89,26 @@ What an observer *can* establish, and what it cannot:
 | *which* relay forwarded it? | **no** | the envelope carries the origin's `src`, never the forwarder's — that is what makes end-to-end dedup work across any number of hops (§4) |
 | is a *specific* relay alive? | **no** | nothing on air is attributable to a relay. Needs `!RS` (§5) |
 
-The voice plane is exempt from the hop inference: a relay forwards `0xC2` chunks
-without touching `ttl` (VOICE.md §4.3), so a relayed chunk is byte-identical to a
-direct one and `ttl` there is always the origin's.
+The hop inference works on the voice plane too — relays decrement `0xC2` `ttl`
+(VOICE.md §4.3) — but **the arithmetic differs by one**, see below.
+
+**The two planes count `ttl` differently, and this is a defect.** §6 forwards
+while `ttl > 1`; VOICE.md §4.3 forwards while `ttl > 0`. So the text plane's
+`ttl` is *remaining transmissions* (the origin's own send is the first) and the
+voice plane's is *remaining forwards*:
+
+| plane | rule | `ttl=3` buys | `hops` from a received `ttl` |
+|-------|------|--------------|------------------------------|
+| text (§6) | forward `ttl-1` while `ttl > 1` | 3 transmissions = **2 relay hops** | `3 − ttl` |
+| voice (§4.3) | forward `ttl-1` while `ttl > 0` | 4 transmissions = **3 relay hops** | `3 − ttl`, off by one |
+
+The same number means a different distance depending on which plane carries it,
+and an observer applying §10's formula uniformly is wrong by one hop on every
+relayed voice chunk. Nothing on air disambiguates it. Aligning the voice plane
+to `ttl > 1` is the obvious fix and costs one hop of voice reach; it is left
+open here deliberately rather than changed in passing, because it is a
+behavioural change to a shipped plane and belongs in its own PR against
+`VOICE.md` with the endpoints in the loop.
 
 ---
 
@@ -1160,8 +1177,11 @@ only live in a superseded file stop being read.
   the edge-router dashboard's missing relay entries were read as an outage
   twice. Adds a table of what an observer can and cannot establish (some relay
   alive: yes, via `ttl < RELAY_TTL_MESH`; which relay: no, the envelope carries
-  the origin's `src` by design), and notes the voice plane's exemption from hop
-  inference. Registers **optional** `!RS` relay status — ttl=1, L1 (never `HB`,
+  the origin's `src` by design), and records that §6 and VOICE.md §4.3 count
+  `ttl` differently — remaining *transmissions* vs remaining *forwards*, so the
+  same `ttl=3` is two relay hops on one plane and three on the other, and §10's
+  hop formula is off by one for every relayed voice chunk. Registers
+  **optional** `!RS` relay status — ttl=1, L1 (never `HB`,
   which would put an unaddressable node into every endpoint's neighbour table),
   beacon-class under §8a, off by default. Additive and optional, so this is
   minor.
