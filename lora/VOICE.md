@@ -171,7 +171,9 @@ offset  field    size  meaning
 1       ver     1     high nibble: format version (0x1_ = v1)
                       low nibble: transmission round (0 = original, 1..15 = repair)
 2       ttl     1     1..3 syntactic clamp (the §4 text-envelope rule, binary
-                      edition); decremented by relays; 0 = do not forward
+                      edition); decremented by relays while > 1, exactly as the
+                      text plane's §6 — so ttl=1 is direct-only (§6) and ttl=0
+                      never appears on air. A received 0 is damage.
 3       src     2     u16 LE voice address (§3)
 5       dst     2     u16 LE, 0xFFFF = broadcast
 7       vid     2     u16 LE
@@ -252,8 +254,32 @@ A relay that understands 0xC2:
    `src` half of the key: voice entries key on the u16 voice address, text
    entries on the 3-char routing id — different byte strings even for the same
    node, so a clash needs a ring-hash collision, no likelier here than anywhere.
-3. if `ttl > 0`: decrement, re-transmit with the normal relay jitter. No CRC
+3. if `ttl > 1`: decrement, re-transmit with the normal relay jitter. No CRC
    recompute is needed — the computation excludes `ttl` by definition.
+
+   **`> 1`, not `> 0`** (corrected 2026-09-01). This rule read `ttl > 0` until
+   a relay implemented it and the consequence became visible: a ttl=1 personal
+   note — "direct range by design", §6 — was forwarded at ttl=0, and every
+   endpoint discards that frame **as damage**, because the 1..3 clamp of §4.2
+   is enforced on receive:
+
+   ```c
+   if (ttl < 1 || ttl > 3) { g_rx_corrupt++; return; }   // t-deck-os voice_rx_frame
+   ```
+
+   So the forward was not merely reach nobody asked for. It was up to ~9 s of
+   channel per note per relay (7 frames of a 6-chunk note plus its v1.14
+   parity, 1.27 s each) that no conforming receiver could accept, charged to
+   the damage counters PROTOCOL.md §2 asks to keep separable from loss and
+   noise-locks. `ttl > 0` was the outlier in this document: §4.2 clamps to
+   1..3, §6 makes multi-hop personal voice a deliberate non-goal, and the
+   receiver above agrees with both.
+
+   The correction also aligns the two planes' arithmetic. `ttl` now counts
+   remaining *transmissions* on both, so PROTOCOL.md §10's
+   `hops = RELAY_TTL_MESH − ttl` is uniform and a ttl=3 note reaches 2 relay
+   hops like everything else. The lost third hop is theoretical: it needs a
+   third forwarder, and dedup stops `RAA → RBB → RAA` at the second.
 
 Pre-v2.1 relays fail to parse 0xC2 bytes as an `R|` line and **drop the frame
 harmlessly** (it will inflate their corrupt counters — known, acceptable).

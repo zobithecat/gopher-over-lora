@@ -89,26 +89,18 @@ What an observer *can* establish, and what it cannot:
 | *which* relay forwarded it? | **no** | the envelope carries the origin's `src`, never the forwarder's — that is what makes end-to-end dedup work across any number of hops (§4) |
 | is a *specific* relay alive? | **no** | nothing on air is attributable to a relay. Needs `!RS` (§5) |
 
-The hop inference works on the voice plane too — relays decrement `0xC2` `ttl`
-(VOICE.md §4.3) — but **the arithmetic differs by one**, see below.
+The hop inference works on the voice plane too, and **as of v1.17 the
+arithmetic is the same on both**. VOICE.md §4.3 used to forward while `ttl > 0`
+where §6 forwards while `ttl > 1`, which made `ttl` mean *remaining forwards* on
+one plane and *remaining transmissions* on the other — the same `ttl=3` was two
+relay hops here and three there, and §10's formula was off by one for every
+relayed voice chunk.
 
-**The two planes count `ttl` differently, and this is a defect.** §6 forwards
-while `ttl > 1`; VOICE.md §4.3 forwards while `ttl > 0`. So the text plane's
-`ttl` is *remaining transmissions* (the origin's own send is the first) and the
-voice plane's is *remaining forwards*:
-
-| plane | rule | `ttl=3` buys | `hops` from a received `ttl` |
-|-------|------|--------------|------------------------------|
-| text (§6) | forward `ttl-1` while `ttl > 1` | 3 transmissions = **2 relay hops** | `3 − ttl` |
-| voice (§4.3) | forward `ttl-1` while `ttl > 0` | 4 transmissions = **3 relay hops** | `3 − ttl`, off by one |
-
-The same number means a different distance depending on which plane carries it,
-and an observer applying §10's formula uniformly is wrong by one hop on every
-relayed voice chunk. Nothing on air disambiguates it. Aligning the voice plane
-to `ttl > 1` is the obvious fix and costs one hop of voice reach; it is left
-open here deliberately rather than changed in passing, because it is a
-behavioural change to a shipped plane and belongs in its own PR against
-`VOICE.md` with the endpoints in the loop.
+It was corrected rather than documented, because the divergence was not only an
+observability problem: a ttl=1 personal note, which §6 calls direct-range by
+design, was forwarded at ttl=0 and then discarded **as damage** by every
+endpoint enforcing §4.2's 1..3 clamp on receive. See VOICE.md §4.3 for the
+measurement. `ttl` now counts remaining transmissions on both planes.
 
 ---
 
@@ -1177,10 +1169,15 @@ only live in a superseded file stop being read.
   the edge-router dashboard's missing relay entries were read as an outage
   twice. Adds a table of what an observer can and cannot establish (some relay
   alive: yes, via `ttl < RELAY_TTL_MESH`; which relay: no, the envelope carries
-  the origin's `src` by design), and records that §6 and VOICE.md §4.3 count
-  `ttl` differently — remaining *transmissions* vs remaining *forwards*, so the
-  same `ttl=3` is two relay hops on one plane and three on the other, and §10's
-  hop formula is off by one for every relayed voice chunk. Registers
+  the origin's `src` by design). **Corrects VOICE.md §4.3** from `ttl > 0` to
+  `ttl > 1`: the two planes were counting `ttl` differently — remaining
+  *forwards* vs remaining *transmissions* — so §10's hop formula was off by one
+  for every relayed voice chunk, and worse, a ttl=1 personal note was forwarded
+  at ttl=0 into a fleet that discards ttl=0 as damage (§4.2's clamp is enforced
+  on receive), spending ~9 s of channel per note on frames nobody could accept.
+  Both planes now count transmissions; voice reach drops from a theoretical 3
+  relay hops to 2, which needs a third forwarder to be observable at all.
+  Registers
   **optional** `!RS` relay status — ttl=1, L1 (never `HB`,
   which would put an unaddressable node into every endpoint's neighbour table),
   beacon-class under §8a, off by default. Additive and optional, so this is
