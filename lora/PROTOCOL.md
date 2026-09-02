@@ -9,7 +9,10 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.16** — _2026-08-24 (§4 line terminator: receivers
+**Protocol version: v1.17** — _2026-09-01 (§1 relay observability: a relay is
+unlistable by design, and `!RS` is the optional opt-out)._
+
+**v1.16** — _2026-08-24 (§4 line terminator: receivers
 strip trailing CR/LF/NUL and never depend on them — UART receivers frame
 on the idle gap)._
 
@@ -68,6 +71,36 @@ matches.
 (`src`/`pktid` preserved) and never transmit under their own id, so a node that
 builds a neighbour table from received traffic never sees them — the T-Deck's
 Discovery app therefore lists endpoints only.
+
+**Which means no monitoring tool can list a relay either, and an empty relay row
+is not a fault.** This has cost time twice now, so it belongs in the spec rather
+than in whoever remembers it: the edge router's dashboard builds its node table
+from received origin ids, a relay never puts one on air, and the resulting blank
+reads as "the relay is down" when it means "the relay is working exactly as
+specified". A relay is not a node you can address; it is a property of the
+channel between two nodes that can.
+
+What an observer *can* establish, and what it cannot:
+
+| question | answerable today? | how |
+|----------|-------------------|-----|
+| is *some* relay alive? | **yes** | a received frame with `ttl < RELAY_TTL_MESH` was forwarded by one (§10) |
+| how many hops did this frame take? | **yes**, on the text plane | `hops = RELAY_TTL_MESH − ttl`, with §10's caveat: only meaningful for types originated at `RELAY_TTL_MESH`, so a `ttl=1` type (`HB`, `!RB`) must report *unknown*, never 2 |
+| *which* relay forwarded it? | **no** | the envelope carries the origin's `src`, never the forwarder's — that is what makes end-to-end dedup work across any number of hops (§4) |
+| is a *specific* relay alive? | **no** | nothing on air is attributable to a relay. Needs `!RS` (§5) |
+
+The hop inference works on the voice plane too, and **as of v1.17 the
+arithmetic is the same on both**. VOICE.md §4.3 used to forward while `ttl > 0`
+where §6 forwards while `ttl > 1`, which made `ttl` mean *remaining forwards* on
+one plane and *remaining transmissions* on the other — the same `ttl=3` was two
+relay hops here and three there, and §10's formula was off by one for every
+relayed voice chunk.
+
+It was corrected rather than documented, because the divergence was not only an
+observability problem: a ttl=1 personal note, which §6 calls direct-range by
+design, was forwarded at ttl=0 and then discarded **as damage** by every
+endpoint enforcing §4.2's 1..3 clamp on receive. See VOICE.md §4.3 for the
+measurement. `ttl` now counts remaining transmissions on both planes.
 
 ---
 
@@ -281,6 +314,7 @@ doesn't know a new system type simply never shows it.
                                           ← disaster alert (v1.8, live — see below)
 !FAN\t<target>\t<cmd>[\t<arg>]            ← fan control command (v1.7, live — see below)
 !FS\t<id>\t<duty>\t<rpm>                  ← fan status report   (v1.7, live — see below)
+!RS\t<id>\t<up_s>\t<heard>\t<fwd>\t<drop>  ← relay status (v1.17, OPTIONAL — see below)
 !SR\t…                                    ← reserved: situation report uplink
                                             (small nodes → edge router, slotted; v1.9)
 !BL\t<have_rev>                            ← book catalog request  (v1.10, live — see below)
@@ -651,6 +685,52 @@ pair heals without configuration.
   holes with `!BN` to the new home.
 - Alerts are **never** filtered by home — every alert from every router is
   displayed and relayed regardless of association.
+
+### Relay status — `!RS`  (v1.17, OPTIONAL)
+
+A relay that emits this stops being invisible. That is the whole feature, and it
+is the reason the frame is optional rather than required: §1's "relays originate
+nothing" is not an oversight to be corrected, it is what keeps a neighbour table
+honest. A relay is not reachable, not addressable, and not a hop you can route
+to on purpose — listing it beside `TFF` and `P00` invites exactly the mistake of
+trying to send something to it.
+
+But an operator still has to know whether the relay in the stairwell has power,
+and today the only way to find out is to walk to it. `!RS` buys that, priced
+honestly.
+
+```
+!RS\t<id>\t<up_s>\t<heard>\t<fwd>\t<drop>
+```
+
+| field | meaning |
+|-------|---------|
+| `id` | the relay's 3-char routing id (`RAA`/`RBB`) — the *only* frame in which a relay's own id appears |
+| `up_s` | seconds since boot. A counter that resets is a relay that rebooted, which is the failure worth seeing |
+| `heard` | envelopes parsed since boot |
+| `fwd` | frames re-transmitted since boot |
+| `drop` | own echoes + dedup hits + grammar/CRC rejects, summed. The interesting number is `heard − drop − fwd ≈ 0`; a gap means frames are being lost between decision and air (queue full) |
+
+**Rules, all MUST:**
+
+- **`ttl = RELAY_TTL_LOCAL` (1).** Never relayed. A relay's status is only
+  interesting to whoever can hear it directly, and a re-flooded status frame
+  would be attributed to the wrong relay by any observer doing hop arithmetic.
+- **L1, never `HB`.** The class is what keeps §1 intact: endpoints file `HB`
+  into the neighbour table and file unknown `!` types in the bin (v1.3
+  forward-compat), so a relay that beacons `!RS` is visible to a router that
+  opted in and invisible to every endpoint — which is the exact split we want.
+  Sending `HB` instead would undo §1 fleet-wide with one line of firmware.
+- **Beacon-class under §8a.** It is a periodic unsolicited frame, so it defers
+  to stream announces and yields at most one of its own periods.
+- **Off by default; period ≥ 120 s when on.** Two relays at 60 s would spend
+  more airtime announcing that they relay than some hours spend relaying.
+
+**What it does not do.** It does not make a relay addressable, does not put it
+in a neighbour table, and does not let hop arithmetic name a forwarder — a
+relayed frame still carries the origin's `src` (§4), and it must, or dedup stops
+working past one hop. `!RS` answers "is RAA alive", never "did RAA forward
+this".
 
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
@@ -1083,6 +1163,25 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.17 · 2026-09-01** — **Relay observability** (§1, §5). Records the
+  operational consequence of §1's "relays originate nothing": no monitoring tool
+  can list a relay, and a blank relay row is conformance rather than a fault —
+  the edge-router dashboard's missing relay entries were read as an outage
+  twice. Adds a table of what an observer can and cannot establish (some relay
+  alive: yes, via `ttl < RELAY_TTL_MESH`; which relay: no, the envelope carries
+  the origin's `src` by design). **Corrects VOICE.md §4.3** from `ttl > 0` to
+  `ttl > 1`: the two planes were counting `ttl` differently — remaining
+  *forwards* vs remaining *transmissions* — so §10's hop formula was off by one
+  for every relayed voice chunk, and worse, a ttl=1 personal note was forwarded
+  at ttl=0 into a fleet that discards ttl=0 as damage (§4.2's clamp is enforced
+  on receive), spending ~9 s of channel per note on frames nobody could accept.
+  Both planes now count transmissions; voice reach drops from a theoretical 3
+  relay hops to 2, which needs a third forwarder to be observable at all.
+  Registers
+  **optional** `!RS` relay status — ttl=1, L1 (never `HB`,
+  which would put an unaddressable node into every endpoint's neighbour table),
+  beacon-class under §8a, off by default. Additive and optional, so this is
+  minor.
 - **v1.16 · 2026-08-24** — **Line terminator rule** (§4, PR #19). Receivers
   MUST strip trailing CR/LF/NUL before parsing and MUST NOT depend on a
   terminator to frame — transparent-UART receivers frame on the idle gap
