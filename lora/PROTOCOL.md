@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.17** — _2026-09-01 (§1 relay observability: a relay is
+**Protocol version: v1.18** — _2026-09-07 (§5 fan plane: the shipped `OTA`/`HUNT`
+verbs and the `!FO`/`!FH` frames were live but undocumented; `!FO` takes the §8
+reply slot)._
+
+**v1.17** — _2026-09-01 (§1 relay observability: a relay is
 unlistable by design, and `!RS` is the optional opt-out)._
 
 **v1.16** — _2026-08-24 (§4 line terminator: receivers
@@ -56,7 +60,7 @@ any other in range; relays extend range by re-flooding.
 | `RAA` | Heltec WSV3 #1| ESP32-S3 + RadioLib SX1262 | pure relay               |
 | `RBB` | Heltec WSV3 #2| ESP32-S3 + RadioLib SX1262 | pure relay               |
 | `P10` | RPi + ME25LS02 anchor | ME25LS02 (own firmware, USB serial) | **edge router** — gopher news + `!SYS` fleet commands (`edged.py`) |
-| `F00` | fan controller | XIAO ESP32S3 + RadioLib SX1262 (Wio-SX1262) | endpoint (12V 4-pin PWM fan, `!FAN`/`!FS`) |
+| `F00` | fan controller | ESP32-C3 SuperMini + DX-LR02 (transparent UART) | endpoint (12V 4-pin PWM fan, `!FAN`/`!FS`/`!FO`/`!FH`) |
 
 Further ME25LS02 **CS anchors** share the PHY and broadcast `!CS` distance
 reports; they are not enumerated here.
@@ -314,6 +318,8 @@ doesn't know a new system type simply never shows it.
                                           ← disaster alert (v1.8, live — see below)
 !FAN\t<target>\t<cmd>[\t<arg>]            ← fan control command (v1.7, live — see below)
 !FS\t<id>\t<duty>\t<rpm>                  ← fan status report   (v1.7, live — see below)
+!FO\t<id>\tUP\t<ip> | !FO\t<id>\tDOWN     ← fan OTA window state (v1.18, live — see below)
+!FH\t<id>\tSTART|ABORT|DONE\t<detail>     ← fan PWM-pin hunt report (v1.18, live)
 !RS\t<id>\t<up_s>\t<heard>\t<fwd>\t<drop>  ← relay status (v1.17, OPTIONAL — see below)
 !SR\t…                                    ← reserved: situation report uplink
                                             (small nodes → edge router, slotted; v1.9)
@@ -741,15 +747,41 @@ with a status broadcast. Any node can command; commands reach through relays
 
 | frame | fields | encoding |
 |-------|--------|----------|
-| `!FAN\t<target>\t<cmd>[\t<arg>]` | control command, any node → fans | `target` = 3-char routing id (`F00`) or `*` = every fan. `cmd` = `SET` (arg = duty 0–100, persisted to NVS and restored on boot) or `GET` (no arg). ttl=3. |
-| `!FS\t<id>\t<duty>\t<rpm>` | status report, fan → all | `id` = the fan's routing id; `duty` = current %, `rpm` = tach-measured. Sent in reply to `SET`/`GET`. ttl=3. |
+| `!FAN\t<target>\t<cmd>[\t<arg>]` | control command, any node → fans | `target` = 3-char routing id (`F00`) or `*` = every fan. `cmd` = `SET` (arg = duty 0–100, persisted to NVS and restored on boot), `GET` (no arg), `OTA` or `HUNT` (no arg — below). ttl=3. |
+| `!FS\t<id>\t<duty>\t<rpm>` | status report, fan → all | `id` = the fan's routing id; `duty` = current %, `rpm` = tach-measured. Sent in reply to `SET`/`GET`/`OTA`. ttl=3. |
+| `!FO\t<id>\tUP\t<ip>` · `!FO\t<id>\tDOWN` | OTA window state, fan → all | Confirms the `OTA` verb. `ip` = the fan's SoftAP address (typically `192.168.4.1`). `DOWN` on expiry or explicit disarm. ttl=3. |
+| `!FH\t<id>\tSTART\t<rpm>` · `!FH\t<id>\tABORT\t<why>` · `!FH\t<id>\tDONE\t<detail>` | PWM-pin hunt report, fan → all | Progress of the `HUNT` verb, so the result is readable without a serial cable. ttl=3. |
+
+**`OTA` — arm the firmware-update window.** The fan brings up a
+password-protected WiFi SoftAP for a bounded window (15 min in the current
+implementation), clamps its own PWM output to 0 % first so the AP's transmit
+peak cannot brown out the node, and answers `!FO … UP <ip>`. An uploader then
+pushes firmware over that AP (ArduinoOTA/espota). `DOWN` is sent when the window
+expires or is disarmed. Re-sending `OTA` while armed extends the window and
+re-sends the confirmation, so a sender simply retries until it sees `!FO … UP`.
+Without this verb an OTA cannot be armed without physical access, which defeats
+the purpose for a node on a ceiling or in a rack.
+
+**`HUNT` — find which GPIO the fan's PWM input is wired to**, by driving each
+candidate pin low and watching for an RPM drop. Runs for minutes and reports via
+`!FH`. A commissioning aid, not a runtime command.
 
 **Fan-controller behavior:**
 - The `!FS` reply is **scheduled ~4× ToA after the command, plus a random
   0–4×ToA jitter** — the same no-immediate-reply rule as the Range PONG (§8:
   DX-LR02 RX→TX turnaround + collision with the relay's own forward), with
   jitter so multiple fans answering a `*` GET don't collide with each other.
+- **`!FO` follows the same deferral.** This is not optional politeness: an
+  implementation that emitted `!FO … UP` immediately from inside its receive
+  path lost the frame **six times in a row** on a relayed link (2026-09-07),
+  while `!FS` — deferred, same node, same command — arrived every time. The
+  window really was armed; only the confirmation was eaten. Any frame a node
+  originates while still handling a receive MUST take the §8 slot.
 - A non-matching `target` is ignored silently; unknown `cmd` drops.
+- **`OTA` is unauthenticated, like every other L1 frame** (§13: writes to
+  actuators are not gated today). The AP carries a password and the window
+  self-expires, but when a badge layer arrives this verb is the first candidate
+  to gate — it is the one that opens a firmware path.
 - Optional local failsafe: no `!FAN` heard for a configured period → revert
   to a configured duty (off by default; a pure local policy, not on-air).
 - Fans also send HB (ttl=1) and answer Range PING with a scheduled PONG, so
@@ -850,7 +882,7 @@ a receiver both implement it.
 | `P00` pager | L0/L1/L2 | **RX** — announce/headline callbacks | — | — | planned | — |
 | `P10` edge router | sender side | **TX** — broadcasts the menu | **RX** (v1.8 WP2) | **TX** — serves the stream | **TX** — issues alerts | **TX** — `rpi3-lora-edge-router` serves the shelf |
 | `RAA`/`RBB` relays | payload opaque — forwarded by `ttl`, never parsed | | | | | |
-| `F00` fan controller | L0/L1 (no L2 chat) | drops | drops | drops | consumes `!FAN`, emits `!FS` | drops |
+| `F00` fan controller | L0/L1 (no L2 chat) | drops | drops | drops | consumes `!FAN` (`SET`/`GET`/`OTA`/`HUNT`), emits `!FS`/`!FO`/`!FH` | drops |
 
 Pager support lives in `pager-lora-qwerty/lora.cpp`. Anything marked WP2 is specified
 here and awaiting the router; endpoints keep transmitting meanwhile because unknown
@@ -1163,6 +1195,22 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.18 · 2026-09-07** — **Fan plane: document what already ships** (§5).
+  `lora-fan-control` has implemented `!FAN … OTA` and `!FAN … HUNT` since the
+  fan plane went live, and answers them with `!FO` and `!FH`, but the spec listed
+  only `SET`/`GET` and neither reply frame. The gap had a cost: the edge router's
+  `/fan` endpoint was written from the spec, so it could only build `SET`/`GET`
+  and there was **no way to arm a deployed fan node's OTA without a serial
+  cable** — the router had to be patched (BLE_6_lora_combo#3) once the verbs
+  were found in the firmware. Registers the two verbs and the two frames, and
+  states the constraint that made `OTA` look broken: **`!FO` MUST take the §8
+  reply slot like `!FS`.** An implementation that broadcast it immediately from
+  inside its receive path lost it six consecutive times on a relayed link while
+  the deferred `!FS` from the very same command arrived every time — the window
+  was armed, only the confirmation vanished, which reads as "the node ignores
+  OTA". Also records that `OTA` is unauthenticated like every other actuator
+  write (§13) and is the first verb a future badge layer should gate. Purely
+  descriptive of shipped behavior, so this is minor.
 - **v1.17 · 2026-09-01** — **Relay observability** (§1, §5). Records the
   operational consequence of §1's "relays originate nothing": no monitoring tool
   can list a relay, and a blank relay row is conformance rather than a fault —
