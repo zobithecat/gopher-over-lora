@@ -28,6 +28,14 @@ al-unknown-mtype	R|P10|705|3|!AL\t1F\tZ\t9\t0\t30\t-\t-\t미지 유형	type=AL|a
 fan-set	R|TFF|800|3|!FAN\tF00\tSET\t80	type=FAN|target=F00|cmd=SET|arg=80
 fan-broadcast-get	R|TFF|801|3|!FAN\t*\tGET	type=FAN|target=*|cmd=GET|arg=<absent>
 fs-status	R|F00|900|3|!FS\tF00\t80\t1240	type=FS|id=F00|duty=80|rpm=1240
+# --- v1.18 fan OTA/HUNT ------------------------------------------------------
+fan-ota	R|P10|810|3|!FAN\tF00\tOTA	type=FAN|target=F00|cmd=OTA|arg=<absent>
+fan-hunt	R|P10|811|3|!FAN\tF00\tHUNT	type=FAN|target=F00|cmd=HUNT|arg=<absent>
+fo-up	R|F00|910|3|!FO\tF00\tUP\t192.168.4.1	type=FO|id=F00|state=UP|ip=192.168.4.1
+fo-down	R|F00|911|3|!FO\tF00\tDOWN	type=FO|id=F00|state=DOWN|ip=<absent>
+fh-start	R|F00|920|3|!FH\tF00\tSTART\t1240	type=FH|id=F00|phase=START|detail=1240
+fh-abort	R|F00|921|3|!FH\tF00\tABORT\tno rpm	type=FH|id=F00|phase=ABORT|detail=no rpm
+fh-done	R|F00|922|3|!FH\tF00\tDONE\tGPIO4	type=FH|id=F00|phase=DONE|detail=GPIO4
 l2-escape	R|TFF|1000|3|!!긴급 아님	type=L2-chunk|text=!긴급 아님
 unknown-type-dropped	R|P10|1100|3|!ZZ\tanything	type=<unknown>|action=drop-silently
 # --- v1.10 book plane -------------------------------------------------------

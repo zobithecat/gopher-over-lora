@@ -749,7 +749,7 @@ with a status broadcast. Any node can command; commands reach through relays
 |-------|--------|----------|
 | `!FAN\t<target>\t<cmd>[\t<arg>]` | control command, any node → fans | `target` = 3-char routing id (`F00`) or `*` = every fan. `cmd` = `SET` (arg = duty 0–100, persisted to NVS and restored on boot), `GET` (no arg), `OTA` or `HUNT` (no arg — below). ttl=3. |
 | `!FS\t<id>\t<duty>\t<rpm>` | status report, fan → all | `id` = the fan's routing id; `duty` = current %, `rpm` = tach-measured. Sent in reply to `SET`/`GET`/`OTA`. ttl=3. |
-| `!FO\t<id>\tUP\t<ip>` · `!FO\t<id>\tDOWN` | OTA window state, fan → all | Confirms the `OTA` verb. `ip` = the fan's SoftAP address (typically `192.168.4.1`). `DOWN` on expiry or explicit disarm. ttl=3. |
+| `!FO\t<id>\tUP\t<ip>` · `!FO\t<id>\tDOWN` | OTA window state, fan → all | Confirms the `OTA` verb. `ip` = the fan's SoftAP address (typically `192.168.4.1`). `DOWN` when the window expires (there is no disarm verb on air; a successful upload reboots the node, which also closes it). ttl=3. |
 | `!FH\t<id>\tSTART\t<rpm>` · `!FH\t<id>\tABORT\t<why>` · `!FH\t<id>\tDONE\t<detail>` | PWM-pin hunt report, fan → all | Progress of the `HUNT` verb, so the result is readable without a serial cable. ttl=3. |
 
 **`OTA` — arm the firmware-update window.** The fan brings up a
@@ -757,7 +757,7 @@ password-protected WiFi SoftAP for a bounded window (15 min in the current
 implementation), clamps its own PWM output to 0 % first so the AP's transmit
 peak cannot brown out the node, and answers `!FO … UP <ip>`. An uploader then
 pushes firmware over that AP (ArduinoOTA/espota). `DOWN` is sent when the window
-expires or is disarmed. Re-sending `OTA` while armed extends the window and
+expires. Re-sending `OTA` while armed extends the window and
 re-sends the confirmation, so a sender simply retries until it sees `!FO … UP`.
 Without this verb an OTA cannot be armed without physical access, which defeats
 the purpose for a node on a ceiling or in a rack.
