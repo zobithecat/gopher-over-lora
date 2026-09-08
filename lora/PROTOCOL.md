@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.18** — _2026-09-07 (§5 fan plane: the shipped `OTA`/`HUNT`
+**Protocol version: v1.19** — _2026-09-08 (§5 pull addressing is per plane and
+reads `caps`, home selection unchanged; §5 an open `[SOF]`…`[EOF]` frame is
+exclusive to its sender)._
+
+**v1.18** — _2026-09-07 (§5 fan plane: the shipped `OTA`/`HUNT`
 verbs and the `!FO`/`!FH` frames were live but undocumented; `!FO` takes the §8
 reply slot)._
 
@@ -692,6 +696,34 @@ pair heals without configuration.
 - Alerts are **never** filtered by home — every alert from every router is
   displayed and relayed regardless of association.
 
+**Pull addressing is per plane, and `caps` is what decides it (v1.19).** Home
+selection above stays RSSI-only: home is an *association*, and the plane it
+matters most for is alerts, which this protocol exists for. But a pull addressed
+to a router that does not serve that plane is simply lost, so the address is
+chosen per plane:
+
+- `!GL` / `!GQ` / `!GN` go to the highest-EWMA router whose `caps` contains `N`;
+  `!BL` / `!BQ` / `!BN` to the highest-EWMA router whose `caps` contains `B`.
+  When home qualifies — the ordinary case — this is exactly today's behaviour.
+- If **no** heard router advertises that letter, fall back to `*`. A device must
+  not go mute because every router in earshot is misconfigured; `*` is the v1.10
+  behaviour and it is the safety net.
+- **`rev` corroborates `caps`; it does not replace it.** A beacon advertising `N`
+  with `news_rev = -` is *self-contradictory*, and such a router is **demoted**
+  within that plane — never excluded. A genuinely capable router that has not
+  fetched anything yet, or has just booted, would otherwise be excluded forever
+  and never get the chance to serve.
+
+Do not implement this as a penalty on home selection. Demoting a router's home
+score because it lacks news moves the device off the strongest node for **alerts
+too**, which trades a news outage for a worse failure.
+
+This rule is a device-side defence, not a licence for dishonest beacons. `caps`
+is normative — see the field table above: it is *"services this router answers"*.
+A router advertising a service it does not serve is non-conformant, and observed
+2026-09-08: `P10` advertising `NBA` while holding no news, no books and no
+alerts, which sent every T-Deck pull to the one node that could not answer it.
+
 ### Relay status — `!RS`  (v1.17, OPTIONAL)
 
 A relay that emits this stops being invisible. That is the whole feature, and it
@@ -848,6 +880,31 @@ and the bare-system grandfather patterns (`CS ifft=`, `SYS `) are matched **afte
 the open-frame check, otherwise a user chunk that happens to start with one of those
 prefixes is silently eaten mid-message. Deleting the grandfather list (migration
 step 3 below) removes half the hazard outright.
+
+**A frame is not reentrant (v1.19, MUST).** Between its own `[SOF]` and `[EOF]` a
+node transmits **nothing else** — no `CS`, no `HB`, no `!RB`, no `PING`, no reply
+to a pull. The rule above is what makes this the sender's problem and only the
+sender's: inside an open frame a bare line *is* user text by definition, so no
+receiver can tell a stray telemetry line from a chunk the user typed. There is no
+receiver-side repair, and adding one would re-open the v1.8 hazard it closed.
+
+Observed 2026-09-07 on `P10`, whose periodic telemetry fired mid-message:
+
+```
+[SOF]  ·  CS ifft=0.80m ps=0.80m rtt=12.08m  ·  고고  ·  [EOF]
+        └─ classified as a chunk, exactly as specified
+
+delivered to the user as:  "CS ifft=0.80m ps=0.80m rtt=12.08m고고"
+```
+
+Note the asymmetry this leaves: a `!`-prefixed line is L1 even mid-frame, so `!RB`
+would have survived intact — it is the *bare* grandfather and L0 lines that are
+swallowed. Do not rely on that. The MUST covers every class, because which lines
+are bare is a migration detail and the sender is not entitled to depend on it.
+
+Implementation: this is §8a deferral pointed at oneself, and it belongs at the same
+check — the beacon-queue pump — with one added condition, `my_l2_frame_open`. A node
+that already defers to other nodes' announced streams has the machinery.
 
 ### Types
 
