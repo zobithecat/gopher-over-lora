@@ -1252,6 +1252,22 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.19 · 2026-09-08** — **Pull addressing per plane, and frame
+  exclusivity** (§5). Two rules for two things the fleet hit that the spec
+  permitted; neither changes the wire format. (1) A pull is addressed to the
+  strongest router **whose `caps` carries that plane's letter**, `*` when none
+  does, with a self-contradictory beacon (`caps` claiming `N` while
+  `news_rev = -`) demoted inside that plane but never excluded — a capable
+  router that has not fetched yet would otherwise be exiled forever. Home
+  selection stays RSSI-only on purpose: demoting home for empty news moves the
+  device off its strongest **alert** path, which is the plane this protocol
+  exists for. Observed 2026-09-08: `P10` beaconed `NBA` while holding no news,
+  won every T-Deck's home slot on signal, and answered none of their `!GL`.
+  (2) Between its own `[SOF]` and `[EOF]` a node transmits **nothing else**:
+  inside an open frame a bare line *is* user text by §5's own rule, so a
+  receiver cannot tell stray telemetry from a typed chunk and no receiver-side
+  repair is possible. `P10`'s periodic `CS` line landed inside its own frame
+  and was delivered as part of the message.
 - **v1.18 · 2026-09-07** — **Fan plane: document what already ships** (§5).
   `lora-fan-control` has implemented `!FAN … OTA` and `!FAN … HUNT` since the
   fan plane went live, and answers them with `!FO` and `!FH`, but the spec listed
