@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.18** — _2026-09-07 (§5 fan plane: the shipped `OTA`/`HUNT`
+**Protocol version: v1.19** — _2026-09-08 (§5 pull addressing is per plane and
+reads `caps`, home selection unchanged; §5 an open `[SOF]`…`[EOF]` frame is
+exclusive to its sender **and** expires on the receiver's idle timer)._
+
+**v1.18** — _2026-09-07 (§5 fan plane: the shipped `OTA`/`HUNT`
 verbs and the `!FO`/`!FH` frames were live but undocumented; `!FO` takes the §8
 reply slot)._
 
@@ -692,6 +696,63 @@ pair heals without configuration.
 - Alerts are **never** filtered by home — every alert from every router is
   displayed and relayed regardless of association.
 
+**Pull addressing is per plane, and `caps` is what decides it (v1.19).** Home
+selection above stays RSSI-only: home is an *association*, and the plane it
+matters most for is alerts, which this protocol exists for. But a pull addressed
+to a router that does not serve that plane is simply lost, so the address is
+chosen per plane:
+
+- `!GL` / `!GQ` / `!GN` go to the highest-EWMA router whose `caps` contains `N`;
+  `!BL` / `!BQ` / `!BN` to the highest-EWMA router whose `caps` contains `B`.
+  When home qualifies — the ordinary case — this is exactly today's behaviour.
+- If **no** heard router advertises that letter, fall back to `*`. A device must
+  not go mute because every router in earshot is misconfigured; `*` is the v1.10
+  behaviour and it is the safety net.
+- **`rev` corroborates `caps`; it does not replace it.** A beacon advertising `N`
+  with `news_rev = -` is *self-contradictory*, and such a router is **demoted**
+  within that plane — never excluded. A genuinely capable router that has not
+  fetched anything yet, or has just booted, would otherwise be excluded forever
+  and never get the chance to serve.
+- **Demotion is an ordering, not a penalty (MUST).** Sort candidates by
+  *corroborated first*, then by EWMA within each group; do **not** subtract dB.
+  Any fixed penalty is either too small to matter or large enough to be wrong,
+  and the real spread settles it: `P10` at −23 dBm against E01's −44 is 21 dB,
+  so a penalty small enough to be safe elsewhere changes nothing here. Ordering
+  has no such tuning parameter.
+- **If every candidate is demoted, address the strongest of them** — do not fall
+  back to `*`. All-contradictory is the ordinary cold-start state, not an error:
+  the `B` plane was in exactly that state on 2026-09-08, with both routers
+  advertising `B` and neither carrying a `book_rev` yet. `*` is reserved for the
+  case where nobody claims the letter at all; when everyone claims it and nobody
+  can prove it, the claim is still the best information available, and a
+  broadcast pull would only add a second answerer.
+- **`A` is not an addressable plane.** Alerts are pushed, never pulled: there is
+  no `!AL` request frame to carry a `<router>` field, and the bullet above already
+  says every alert from every router is displayed and relayed regardless of
+  association. `A` in `caps` therefore states what a router *originates*, and no
+  device selection reads it. Only `N` and `B` steer addressing.
+
+A router **SHOULD persist what it advertises** across a restart. `caps` is a claim
+about what this node holds, so a cache that does not survive a reboot turns an
+honest router into a silent one: E01 blanked `news_rev` on restart 2026-09-08 and,
+with `P10` holding nothing either, the mesh briefly had no node advertising `N` at
+all. Re-broadcasting to recover spends airtime re-sending a revision no device had
+lost.
+
+Do not implement this as a penalty on home selection. Demoting a router's home
+score because it lacks news moves the device off the strongest node for **alerts
+too**, which trades a news outage for a worse failure.
+
+This rule is a device-side defence, not a licence for dishonest beacons. `caps`
+is normative — see the field table above: it is *"services this router answers"*.
+A router advertising a service it does not serve is non-conformant, and observed
+2026-09-08: `P10` beaconing a hardcoded `NBA` while holding no news and no books,
+which won every T-Deck's home slot on signal and then had nothing to answer their
+`!GL` with. It was *able* to serve — its handler fetches on demand when it holds
+nothing — but a beacon is a claim about state, and `caps` derived from a string
+literal cannot be one. `P10` now derives `caps` per beacon and warms both stores
+at boot so the first beacon is already true.
+
 ### Relay status — `!RS`  (v1.17, OPTIONAL)
 
 A relay that emits this stops being invisible. That is the whole feature, and it
@@ -848,6 +909,64 @@ and the bare-system grandfather patterns (`CS ifft=`, `SYS `) are matched **afte
 the open-frame check, otherwise a user chunk that happens to start with one of those
 prefixes is silently eaten mid-message. Deleting the grandfather list (migration
 step 3 below) removes half the hazard outright.
+
+**A frame is not reentrant (v1.19, MUST).** Between its own `[SOF]` and `[EOF]` a
+node transmits **nothing else** — no `CS`, no `HB`, no `!RB`, no `PING`, no reply
+to a pull. The rule above is what makes this the sender's problem and only the
+sender's: inside an open frame a bare line *is* user text by definition, so no
+receiver can tell a stray telemetry line from a chunk the user typed. There is no
+receiver-side repair, and adding one would re-open the v1.8 hazard it closed.
+
+Observed 2026-09-07 on `P10`, whose periodic telemetry fired mid-message:
+
+```
+[SOF]  ·  CS ifft=0.80m ps=0.80m rtt=12.08m  ·  고고  ·  [EOF]
+        └─ classified as a chunk, exactly as specified
+
+delivered to the user as:  "CS ifft=0.80m ps=0.80m rtt=12.08m고고"
+```
+
+Note the asymmetry this leaves: a `!`-prefixed line is L1 even mid-frame, so `!RB`
+would have survived intact — it is the *bare* grandfather and L0 lines that are
+swallowed. Do not rely on that. The MUST covers every class, because which lines
+are bare is a migration detail and the sender is not entitled to depend on it.
+
+Implementation: this is §8a deferral pointed at oneself, and it belongs at the same
+check — the beacon-queue pump — with one added condition, `my_l2_frame_open`. A node
+that already defers to other nodes' announced streams has the machinery.
+
+**Reassembly is keyed on the envelope `src` (v1.19, MUST).** One open frame *per
+sender*, not one open frame. A single file-scope buffer splices whatever arrives
+while any frame is open, so a bare line from **B** lands inside **A**'s message —
+and no amount of sender discipline closes that, because A and B are different
+nodes and neither is misbehaving. Interleaved senders are the normal state of a
+shared channel, not an edge case.
+
+The envelope already carries what this needs. A receiver that consumes `src` for
+dedup and then discards it (`P10`'s `rx_dispatch` did) has the key in hand and
+throws it away one line before it is needed.
+
+The timeout below does not cover this: it rescues a frame nobody closed, not a
+frame somebody else's line got into.
+
+**And receivers MUST time-limit an open frame (v1.19).** Sender discipline is
+necessary and not sufficient: **losing the `[EOF]` pollutes a message exactly as
+interleaving does**, and a lost frame marker needs no misbehaviour at all. A
+receiver that waits forever hands its chat window to the next thing that sender
+says, telemetry included.
+
+So an open frame expires on an idle timer — RECOMMENDED **20–30 s**, and L1 lines
+deliberately do not reset it, since a frame is defined by its own chunks. The
+partial text SHOULD be **delivered marked** rather than dropped: the bytes did
+arrive, and on a link with this loss rate a message that is visibly cut off beats
+one that silently never appeared. Both receiver codebases now do this (E01 at 30 s,
+the T-Deck at 20 s); the exact value is local policy, having one is not.
+
+This closes a real hole rather than a theoretical one: the T-Deck's TX queue took
+~16 s to drain against an 8 s per-frame wait, so a `[SOF]` could go out and its
+`[EOF]` be dropped with nothing anomalous on the air. Senders SHOULD guarantee the
+`[EOF]` even when chunks are discarded, but the receiver's timer is what makes the
+guarantee unnecessary to trust.
 
 ### Types
 
@@ -1195,6 +1314,34 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.19 · 2026-09-08** — **Pull addressing per plane, and frame
+  exclusivity** (§5). Two rules for two things the fleet hit that the spec
+  permitted; neither changes the wire format. (1) A pull is addressed to the
+  strongest router **whose `caps` carries that plane's letter**, `*` when none
+  does, with a self-contradictory beacon (`caps` claiming `N` while
+  `news_rev = -`) demoted inside that plane but never excluded — a capable
+  router that has not fetched yet would otherwise be exiled forever. Home
+  selection stays RSSI-only on purpose: demoting home for empty news moves the
+  device off its strongest **alert** path, which is the plane this protocol
+  exists for. Observed 2026-09-08: `P10` beaconed `NBA` while holding no news,
+  won every T-Deck's home slot on signal, and answered none of their `!GL`.
+  (2) Between its own `[SOF]` and `[EOF]` a node transmits **nothing else**:
+  inside an open frame a bare line *is* user text by §5's own rule, so a
+  receiver cannot tell stray telemetry from a typed chunk and no receiver-side
+  repair is possible. `P10`'s periodic `CS` line landed inside its own frame
+  and was delivered as part of the message. (3) And because a **lost `[EOF]`
+  pollutes identically, with no misbehaviour at all**, receivers MUST expire an
+  open frame on an idle timer (20–30 s recommended) and SHOULD deliver the
+  partial text marked rather than drop it. The T-Deck's TX queue drained in
+  ~16 s against an 8 s per-frame wait, so a `[SOF]` could go out and its
+  `[EOF]` be discarded with nothing anomalous on the air — sender discipline
+  is necessary and not sufficient. (4) Nor is it sufficient against *other*
+  senders: reassembly MUST be keyed on the envelope `src`, since a single
+  file-scope buffer splices B's bare line into A's open message with neither
+  node misbehaving. Also stated rather than implied: `A` is not
+  an addressable plane (alerts are pushed; there is no `!AL` request frame to
+  carry a router field), and a router SHOULD persist what it advertises, since
+  a cache that dies on reboot turns an honest router into a silent one.
 - **v1.18 · 2026-09-07** — **Fan plane: document what already ships** (§5).
   `lora-fan-control` has implemented `!FAN … OTA` and `!FAN … HUNT` since the
   fan plane went live, and answers them with `!FO` and `!FH`, but the spec listed
