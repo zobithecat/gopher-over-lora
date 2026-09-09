@@ -713,6 +713,19 @@ chosen per plane:
   within that plane — never excluded. A genuinely capable router that has not
   fetched anything yet, or has just booted, would otherwise be excluded forever
   and never get the chance to serve.
+- **Demotion is an ordering, not a penalty (MUST).** Sort candidates by
+  *corroborated first*, then by EWMA within each group; do **not** subtract dB.
+  Any fixed penalty is either too small to matter or large enough to be wrong,
+  and the real spread settles it: `P10` at −23 dBm against E01's −44 is 21 dB,
+  so a penalty small enough to be safe elsewhere changes nothing here. Ordering
+  has no such tuning parameter.
+- **If every candidate is demoted, address the strongest of them** — do not fall
+  back to `*`. All-contradictory is the ordinary cold-start state, not an error:
+  the `B` plane was in exactly that state on 2026-09-08, with both routers
+  advertising `B` and neither carrying a `book_rev` yet. `*` is reserved for the
+  case where nobody claims the letter at all; when everyone claims it and nobody
+  can prove it, the claim is still the best information available, and a
+  broadcast pull would only add a second answerer.
 - **`A` is not an addressable plane.** Alerts are pushed, never pulled: there is
   no `!AL` request frame to carry a `<router>` field, and the bullet above already
   says every alert from every router is displayed and relayed regardless of
@@ -733,8 +746,12 @@ too**, which trades a news outage for a worse failure.
 This rule is a device-side defence, not a licence for dishonest beacons. `caps`
 is normative — see the field table above: it is *"services this router answers"*.
 A router advertising a service it does not serve is non-conformant, and observed
-2026-09-08: `P10` advertising `NBA` while holding no news, no books and no
-alerts, which sent every T-Deck pull to the one node that could not answer it.
+2026-09-08: `P10` beaconing a hardcoded `NBA` while holding no news and no books,
+which won every T-Deck's home slot on signal and then had nothing to answer their
+`!GL` with. It was *able* to serve — its handler fetches on demand when it holds
+nothing — but a beacon is a claim about state, and `caps` derived from a string
+literal cannot be one. `P10` now derives `caps` per beacon and warms both stores
+at boot so the first beacon is already true.
 
 ### Relay status — `!RS`  (v1.17, OPTIONAL)
 
@@ -917,6 +934,20 @@ are bare is a migration detail and the sender is not entitled to depend on it.
 Implementation: this is §8a deferral pointed at oneself, and it belongs at the same
 check — the beacon-queue pump — with one added condition, `my_l2_frame_open`. A node
 that already defers to other nodes' announced streams has the machinery.
+
+**Reassembly is keyed on the envelope `src` (v1.19, MUST).** One open frame *per
+sender*, not one open frame. A single file-scope buffer splices whatever arrives
+while any frame is open, so a bare line from **B** lands inside **A**'s message —
+and no amount of sender discipline closes that, because A and B are different
+nodes and neither is misbehaving. Interleaved senders are the normal state of a
+shared channel, not an edge case.
+
+The envelope already carries what this needs. A receiver that consumes `src` for
+dedup and then discards it (`P10`'s `rx_dispatch` did) has the key in hand and
+throws it away one line before it is needed.
+
+The timeout below does not cover this: it rescues a frame nobody closed, not a
+frame somebody else's line got into.
 
 **And receivers MUST time-limit an open frame (v1.19).** Sender discipline is
 necessary and not sufficient: **losing the `[EOF]` pollutes a message exactly as
@@ -1304,7 +1335,10 @@ only live in a superseded file stop being read.
   partial text marked rather than drop it. The T-Deck's TX queue drained in
   ~16 s against an 8 s per-frame wait, so a `[SOF]` could go out and its
   `[EOF]` be discarded with nothing anomalous on the air — sender discipline
-  is necessary and not sufficient. Also stated rather than implied: `A` is not
+  is necessary and not sufficient. (4) Nor is it sufficient against *other*
+  senders: reassembly MUST be keyed on the envelope `src`, since a single
+  file-scope buffer splices B's bare line into A's open message with neither
+  node misbehaving. Also stated rather than implied: `A` is not
   an addressable plane (alerts are pushed; there is no `!AL` request frame to
   carry a router field), and a router SHOULD persist what it advertises, since
   a cache that dies on reboot turns an honest router into a silent one.
