@@ -11,7 +11,7 @@ only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change)
 
 **Protocol version: v1.19** — _2026-09-08 (§5 pull addressing is per plane and
 reads `caps`, home selection unchanged; §5 an open `[SOF]`…`[EOF]` frame is
-exclusive to its sender)._
+exclusive to its sender **and** expires on the receiver's idle timer)._
 
 **v1.18** — _2026-09-07 (§5 fan plane: the shipped `OTA`/`HUNT`
 verbs and the `!FO`/`!FH` frames were live but undocumented; `!FO` takes the §8
@@ -713,6 +713,18 @@ chosen per plane:
   within that plane — never excluded. A genuinely capable router that has not
   fetched anything yet, or has just booted, would otherwise be excluded forever
   and never get the chance to serve.
+- **`A` is not an addressable plane.** Alerts are pushed, never pulled: there is
+  no `!AL` request frame to carry a `<router>` field, and the bullet above already
+  says every alert from every router is displayed and relayed regardless of
+  association. `A` in `caps` therefore states what a router *originates*, and no
+  device selection reads it. Only `N` and `B` steer addressing.
+
+A router **SHOULD persist what it advertises** across a restart. `caps` is a claim
+about what this node holds, so a cache that does not survive a reboot turns an
+honest router into a silent one: E01 blanked `news_rev` on restart 2026-09-08 and,
+with `P10` holding nothing either, the mesh briefly had no node advertising `N` at
+all. Re-broadcasting to recover spends airtime re-sending a revision no device had
+lost.
 
 Do not implement this as a penalty on home selection. Demoting a router's home
 score because it lacks news moves the device off the strongest node for **alerts
@@ -905,6 +917,25 @@ are bare is a migration detail and the sender is not entitled to depend on it.
 Implementation: this is §8a deferral pointed at oneself, and it belongs at the same
 check — the beacon-queue pump — with one added condition, `my_l2_frame_open`. A node
 that already defers to other nodes' announced streams has the machinery.
+
+**And receivers MUST time-limit an open frame (v1.19).** Sender discipline is
+necessary and not sufficient: **losing the `[EOF]` pollutes a message exactly as
+interleaving does**, and a lost frame marker needs no misbehaviour at all. A
+receiver that waits forever hands its chat window to the next thing that sender
+says, telemetry included.
+
+So an open frame expires on an idle timer — RECOMMENDED **20–30 s**, and L1 lines
+deliberately do not reset it, since a frame is defined by its own chunks. The
+partial text SHOULD be **delivered marked** rather than dropped: the bytes did
+arrive, and on a link with this loss rate a message that is visibly cut off beats
+one that silently never appeared. Both receiver codebases now do this (E01 at 30 s,
+the T-Deck at 20 s); the exact value is local policy, having one is not.
+
+This closes a real hole rather than a theoretical one: the T-Deck's TX queue took
+~16 s to drain against an 8 s per-frame wait, so a `[SOF]` could go out and its
+`[EOF]` be dropped with nothing anomalous on the air. Senders SHOULD guarantee the
+`[EOF]` even when chunks are discarded, but the receiver's timer is what makes the
+guarantee unnecessary to trust.
 
 ### Types
 
@@ -1267,7 +1298,16 @@ only live in a superseded file stop being read.
   inside an open frame a bare line *is* user text by §5's own rule, so a
   receiver cannot tell stray telemetry from a typed chunk and no receiver-side
   repair is possible. `P10`'s periodic `CS` line landed inside its own frame
-  and was delivered as part of the message.
+  and was delivered as part of the message. (3) And because a **lost `[EOF]`
+  pollutes identically, with no misbehaviour at all**, receivers MUST expire an
+  open frame on an idle timer (20–30 s recommended) and SHOULD deliver the
+  partial text marked rather than drop it. The T-Deck's TX queue drained in
+  ~16 s against an 8 s per-frame wait, so a `[SOF]` could go out and its
+  `[EOF]` be discarded with nothing anomalous on the air — sender discipline
+  is necessary and not sufficient. Also stated rather than implied: `A` is not
+  an addressable plane (alerts are pushed; there is no `!AL` request frame to
+  carry a router field), and a router SHOULD persist what it advertises, since
+  a cache that dies on reboot turns an honest router into a silent one.
 - **v1.18 · 2026-09-07** — **Fan plane: document what already ships** (§5).
   `lora-fan-control` has implemented `!FAN … OTA` and `!FAN … HUNT` since the
   fan plane went live, and answers them with `!FO` and `!FH`, but the spec listed
