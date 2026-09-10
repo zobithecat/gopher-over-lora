@@ -926,10 +926,30 @@ Observed 2026-09-07 on `P10`, whose periodic telemetry fired mid-message:
 delivered to the user as:  "CS ifft=0.80m ps=0.80m rtt=12.08m고고"
 ```
 
-Note the asymmetry this leaves: a `!`-prefixed line is L1 even mid-frame, so `!RB`
-would have survived intact — it is the *bare* grandfather and L0 lines that are
-swallowed. Do not rely on that. The MUST covers every class, because which lines
-are bare is a migration detail and the sender is not entitled to depend on it.
+What the MUST actually covers follows from the escape rule, not from taste. A
+`!`-prefixed line is L1 even mid-frame — that is what `!!` exists for — so `!RB`
+inside a frame is *not* swallowed at any conforming receiver. It is the **bare**
+lines that are: L0 (`PING`/`PONG`), the grandfathered `CS`/`SYS` telemetry, and
+any unframed text. So:
+
+- Bare lines: **MUST** wait for the sender's own `[EOF]`.
+- Other L1 (`!RB`, replies, `!FAN`…): **SHOULD** wait — not because a receiver
+  would misread them, but because §8 slot timing and reply ordering are simpler
+  when a frame is one uninterrupted thing on the air.
+- **`!AL` MUST NOT wait.** It is safe by construction (`!`-prefixed, so L1
+  anywhere), and §8a already says an alert yields to nothing; the frame gate is
+  not an exception to that. A `!AL` that arrives mid-frame at a receiver is
+  well-formed and is handled exactly as one arriving between frames. A sender
+  that parks alerts behind its own chat has the priority upside down — the chat
+  is what yields, and it resumes after.
+
+An implementation that holds everything but `!AL` (the simplest gate) is
+conforming. Both routers went through this the same way: `P10` found it on
+2026-09-07 in its `cs_bridge_thread`, and E01 found the identical hole in its own
+`send_stream` on 2026-09-10 — chunks are paced onto an empty queue one at a time,
+so a heartbeat due in the gap went out inside the frame. Neither had ever seen it
+because both chat rarely; a 2000 B message is 34 chunks and about 15 s, which is
+plenty of gap for a 60 s heartbeat to land in.
 
 Implementation: this is §8a deferral pointed at oneself, and it belongs at the same
 check — the beacon-queue pump — with one added condition, `my_l2_frame_open`. A node
