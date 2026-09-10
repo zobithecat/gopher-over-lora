@@ -309,7 +309,11 @@ doesn't know a new system type simply never shows it.
 ### L1 system lines — `!<TYPE>\t<fields…>`
 
 ```
-!CS\t<id>\tifft=<m>\tps=<m>\trtt=<m>      ← CS distance report (anchor broadcast)
+!CS\t<id>\tifft=<m>\tps=<m>\trtt=<m>      ← CS distance report (anchor broadcast; bench —
+                                            ttl 1 in the field, v1.20 §5 "Position plane")
+!PS\t<mask>\t<floor>\t<x>\t<y>\t<sigma>\t<flags>\t<age>
+                                          ← position summary, floor master → mesh (v1.20)
+!BK\t<floor>\t<cell>\t<kind>\t<conf>\t<by>   ← blocked-path verdict (v1.20)
 !SYS\tCSRATE\t<connected_s>\t<gap_s>      ← fleet command (was: bare "SYS CSRATE …")
 !GA\t<rev>\t<count>\t<digest>\t<seq>       ← news announce (v1.4; +seq v1.8 — see below)
 !GH\t<rev>\t<art_id>\t<title>             ← news headline (v1.4, live — see below)
@@ -798,6 +802,57 @@ in a neighbour table, and does not let hop arithmetic name a forwarder — a
 relayed frame still carries the origin's `src` (§4), and it must, or dedup stops
 working past one hop. `!RS` answers "is RAA alive", never "did RAA forward
 this".
+
+### Position plane — `!PS` / `!BK`  (v1.20, spec merged, not implemented)
+
+The BLE side (`BLE_6_lora_combo/BMN_PROTOCOL.md` v1.2 §11) puts three CS
+anchors on every floor, elects a floor master, and runs the particle filter
+**on the master**. Raw distances never leave the floor. What this plane carries
+over LoRa is the filter's *output* and the one verdict the map needs — nothing
+else, because at SF9 a 12-byte line costs ~150 ms of air and the channel holds
+five or six of them a second for the whole building.
+
+```
+!PS\t<mask>\t<floor>\t<x>\t<y>\t<sigma>\t<flags>\t<age>
+!BK\t<floor>\t<cell>\t<kind>\t<conf>\t<by>
+```
+
+| field | meaning |
+|-------|---------|
+| `mask` | the mask's 3-char routing id (`M3A`); same identity as its LoRa beacon |
+| `floor` | signed integer; basements negative; `?` when the filter has no floor |
+| `x`, `y` | decimetres in the building frame of the node table (BMN §11.2) |
+| `sigma` | 1-σ radius in decimetres; `?` when the effective-particle ratio is low |
+| `flags` | letters, any order: `U` uncertain, `S` stationary, `L` LoRa-only (no anchor on the floor answered), `F` floor unconfirmed |
+| `age` | seconds since the last CS measurement that fed this estimate |
+| `cell` | BIM cell id (hex, ≤ 4 chars) or an anchor routing id |
+| `kind` | `P` path-block, `A` anchor-lost, `F` floor-lost (BMN §11.7) |
+| `conf` | 0–99 |
+| `by` | routing id of the anchor that issued the verdict |
+
+**Rules, all MUST:**
+
+- **Origin is the floor master only.** An anchor that is not the master, and
+  a mask, never emit `!PS`/`!BK`. Two masters on one floor (hand-over overlap,
+  BMN §11.4) may both emit for ≤ 15 s; consumers keep the later `age`.
+- **Event-driven, never periodic.** `!PS` is sent when the mask moved ≥ 2 m
+  since the last `!PS`, or 30 s elapsed, or `flags` changed — whichever first.
+  Budget: a 20-mask floor stays near 10 % of the channel; a 1 Hz cadence would
+  need three channels and is forbidden.
+- **`!BK` once per verdict**, `ttl = RELAY_TTL_MESH`; re-issued only when
+  `kind` or `conf` changes by ≥ 20.
+- **`!CS` is bench diagnostics in the field:** `ttl = RELAY_TTL_LOCAL` (1),
+  off by default, never relayed — same reasoning as `!RS`. The three-anchor
+  design has nothing to do with a raw distance one floor away.
+- **Beacon-class under §8a.** Both defer to stream announces and yield at most
+  one of their own periods.
+- **≤ 60 B.** A full `!PS` is ≤ 40 B; `!BK` ≤ 30 B.
+
+**What the edge does with it.** `edged.py` keeps the latest `!PS` per mask
+(the "위치" card), draws `!BK` onto the floor map as a blocked cell, and hands
+both to the evacuation-guidance planner. The ns-3 twin consumes the same lines
+to replay a scenario; the reporting cadence above is a stage-1 input to the
+200-node run (BMN §11.9).
 
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
@@ -1314,6 +1369,12 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.20 · 2026-09-10** — **Position plane** (§5). `!PS` position summary
+  and `!BK` blocked-path verdict, both originated by the BLE floor master
+  only, event-driven (≥ 2 m / 30 s / flag change), ≤ 60 B; `!CS` demoted to
+  ttl-1 bench diagnostics in the field. Mirrors `BLE_6_lora_combo`
+  BMN v1.2 §11 (three anchors per floor, particle filter on the master).
+  Three golden vectors added. Spec merged, implementation pending.
 - **v1.19 · 2026-09-08** — **Pull addressing per plane, and frame
   exclusivity** (§5). Two rules for two things the fleet hit that the spec
   permitted; neither changes the wire format. (1) A pull is addressed to the

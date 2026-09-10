@@ -65,3 +65,6 @@ bq-addressed	R|TFF|1715|3|!BQ\t7K2P\t0\tP10	type=BQ|book_id=7K2P|page=0|router=P
 bn-addressed	R|TFF|1716|3|!BN\t7K2P\t0\t3F6\tR31	type=BN|book_id=7K2P|page=0|bitmap=3F6|router=R31
 al-namespaced	R|P10|1720|3|!AL\tK71A\tA\t9\t3\t60\t-\t-\t3층화재 서쪽계단 대피	type=AL|alert_id=K71A|mtype=A|sev=9|area=3|exp=60|ref=-|keyid=-|text=3층화재 서쪽계단 대피
 al-ns-cancel	R|R31|1721|3|!AL\t3M1B\tC\t0\t3\t5\tK71A\t-\t상황 종료	type=AL|alert_id=3M1B|mtype=C|sev=0|area=3|exp=5|ref=K71A|keyid=-|text=상황 종료
+ps-v120	R|A31|5100|3|!PS\tM3A\t5\t1234\t567\t18\tS\t4	type=PS|mask=M3A|floor=5|x=1234|y=567|sigma=18|flags=S|age=4
+ps-v120-unknown	R|A31|5101|3|!PS\tM3A\t?\t1234\t567\t?\tUL\t95	type=PS|mask=M3A|floor=?|x=1234|y=567|sigma=?|flags=UL|age=95
+bk-v120	R|A31|5102|3|!BK\t5\t2F1C\tP\t87\tA31	type=BK|floor=5|cell=2F1C|kind=P|conf=87|by=A31
