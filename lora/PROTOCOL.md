@@ -11,7 +11,8 @@ only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change)
 
 **Protocol version: v1.19** — _2026-09-08 (§5 pull addressing is per plane and
 reads `caps`, home selection unchanged; §5 an open `[SOF]`…`[EOF]` frame is
-exclusive to its sender **and** expires on the receiver's idle timer)._
+exclusive to its sender **and** expires on the receiver's idle timer; §8 Range
+`PONG` takes the deterministic reply slot, `N = 8`)._
 
 **v1.18** — _2026-09-07 (§5 fan plane: the shipped `OTA`/`HUNT`
 verbs and the `!FO`/`!FH` frames were live but undocumented; `!FO` takes the §8
@@ -1144,14 +1145,25 @@ turnaround, so every `!BT` after it was parked in a hold buffer and never
 applied. (2026-08-16)
 
 **Deferred replies use deterministic slots (v1.8).** Every reply that many nodes may
-send at once (`!FS` to a `*` GET, `!GN`, later `!SR`) uses
+send at once (**Range `PONG`**, `!FS` to a `*` GET, `!GN`, later `!SR`) uses
 
 ```
 delay = hold + slot × ToA_rx + jitter
   hold   = 4 × ToA_rx                    # ToA of the RECEIVED packet
-  slot   = FNV1a(node_id) mod N          # N: !FS = 8, !GN = 16, !SR = 64
+  slot   = FNV1a(node_id) mod N          # N: PONG = 8, !FS = 8, !GN = 16, !SR = 64
   jitter = random(0 … ToA_rx / 2)
 ```
+
+**`PONG` is in this class and always was (stated v1.19).** A `PING` is answered by
+every node that hears it, which makes it the archetypal many-responder reply — yet
+the text above listed only the `!`-frames, and the v1.2 rule ("~4× ToA") read as if
+the hold alone were the whole rule. Two boards on one desk kept exactly that: the
+same fixed hold, no slot, so their PONGs left on the same tick and cancelled each
+other. Measured 2026-09-10: the T-Deck got `P10`'s PONG once in 22 PINGs while
+hearing it at −19 dBm, and E01 — which hears `P10` at −31 — heard its PONG on 2
+of 49 in the same window and `P11`'s on none. Not a link; a missing slot.
+`N = 8` for PONG, the same as `!FS`: the `mod 4` of the router plane belongs to
+`*` pulls, where only routers answer.
 
 Pure random jitter collapses as soon as three nodes share a window; hashing the node
 id gives each node its own slot, so a fleet-wide query does not turn into a pile-up.
