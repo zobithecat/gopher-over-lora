@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.22** — _2026-09-11 (§8 reply ttl honours link margin: a
+**Protocol version: v1.23** — _2026-09-14 (§5 chat repair: a lost chunk is
+identified from the envelope's consecutive pktids, asked for with `!CN`, resent as
+`!CR`; the `[SOF]`/chunk/`[EOF]` wire format is unchanged)._
+
+**v1.22** — _2026-09-11 (§8 reply ttl honours link margin: a
 request that arrived direct below −95 dBm is answered at ttl ≥ 2, so the reply
 gets the relay cover the request had)._
 
@@ -989,12 +993,100 @@ guarantee unnecessary to trust.
 | L0 | **range ping** | `PING\t<seq>\t<id>[\t<dst>]` | 3 |
 | L0 | **range pong** | `PONG\t<seq>\t<id>` | 3 |
 | L1 | **system** | `!<TYPE>\t…` (registry above) | 3 (per-type) |
+| L1 | **chat repair req** (v1.23) | `!CN\t<src>\t<sof_pktid>\t<bitmap>` | hops+1 (§8) |
+| L1 | **chat repair chunk** (v1.23) | `!CR\t<sof_pktid>\t<i>\t<chunk>` | hops+1 (§8) |
 
 **Text.** Body is chunked into **≤ 60 B UTF-8-safe** pieces (`LORA_MAX_LINE_BYTES`);
 literal newlines are encoded `\n` → `[NL]`. The T-Deck prefixes the body with
 `[<id>] `. Receiver accumulates chunks between `[SOF]`/`[EOF]`; the pager also
 **synthesizes an EOF** if a frame goes idle (EOF-timeout recovery) — L1 lines do
 not reset that idle timer.
+
+### Chat repair — `!CN` / `!CR`  (v1.23)
+
+Chat is the one plane with no repair. A book page carries `<i>` on every chunk and
+heals with `!BN`; an article with `!GN`; a voice note with `!VN` and a parity chunk;
+a pull that gets no answer is re-asked on a timer; a `PING` has its seq. A chat
+chunk has nothing: when one dies the sentence goes out with a hole, and the receiver
+does not even know a hole is there unless the `[EOF]` also died and the idle timer
+fired. Measured damage on 2026-09-11 (T-Deck SD log, frames that reached the parser
+corrupt) was **6 % on 1F, 7 % at the desk, 15 % in the overload run**. With
+independent per-frame loss *p* and no repair, a *k*-chunk message survives with
+probability (1−p)^(k+2):
+
+| p | 1 chunk | 3 chunks | 6 chunks | 10 chunks |
+|---|---|---|---|---|
+| 3 % | 91 % | 86 % | 78 % | 69 % |
+| 7 % | 80 % | 70 % | 56 % | 42 % |
+| 15 % | 61 % | 44 % | 27 % | 14 % |
+
+One repair round turns each chunk's loss into *p²*: at p = 7 % a 10-chunk message
+goes from 42 % to ~95 %. Hardware CRC (on since 2026-09-14) makes the damage
+*visible* — a bad chunk is rejected in the radio instead of reaching the parser —
+but it cannot say *which* chunk it was: a rejected frame's payload is unreadable.
+Repair therefore keys on **what should have arrived**, and the receiver already
+knows that.
+
+**The index is already on the wire.** §4: pktids within one message are
+consecutive — `[SOF]` = n, chunks n+1 … n+k, `[EOF]` = n+k+1 — and v1.19 makes a
+frame exclusive to its sender, so nothing else can take a pktid in between. A
+receiver holding `[SOF]` and `[EOF]` knows k and knows exactly which pktids never
+came. **No byte is added to any chunk**: the chunk format, the 60 B budget, the L2
+escape and every existing receiver stay as they are. (Adding a field to `[SOF]`
+instead — `[SOF]\t<k>` — was rejected for this version: both shipped receivers match
+`[SOF]` with an exact string compare, so it is a receiver flag day for a number the
+envelope already carries.)
+
+**Receiver (endpoints only — a relay never repairs).** On `[EOF]`, or on the idle
+timer, compute the missing set `M = {n+1 … n+k} \ received`. If M is empty, done.
+Otherwise render what arrived with each hole marked (the book renderer's
+`[..빠짐..]` convention), then after the §8 hold + a hash slot (`!GN` schedule:
+`4 × ToA_rx + slot × ToA_rx + jitter`, slot = `FNV1a(id) mod 16`, because a chat
+message is a broadcast and many receivers may be missing different chunks) send
+
+```
+!CN\t<src>\t<sof_pktid>\t<bitmap>          # bitmap: base36, bit i-1 set = chunk pktid n+i MISSING
+```
+
+ttl per §8 reply rule (hops + 1, v1.22 margin). Ask **once**; a second `!CN` for the
+same message only after a fresh `!CR` arrived and holes remain. Give up 60 s after
+`[EOF]`.
+
+- **`[EOF]` lost, `[SOF]` held:** k is unknown. On the idle timer, M = gaps between
+  the pktids seen; the tail cannot be asked for (nothing proves it existed) — the
+  same limit §5 books accepts. Deliver the partial text marked `[…끊김]`.
+- **`[SOF]` lost:** the first chunk seen has pktid m; assume `[SOF]` = m−1 and
+  proceed. If `[EOF]` is also lost the message is delivered partial, unmarked at
+  the head, as today.
+
+**Sender.** Keep the chunks of the last **2** messages for **60 s** (≤ 2 × 10 ×
+60 B = 1.2 KB). On `!CN` from any receiver, coalesce bitmaps for the same
+`<sof_pktid>` over one `!GN` slot window (16 slots), then resend the union **once**,
+each chunk as its own L1 frame:
+
+```
+!CR\t<sof_pktid>\t<i>\t<chunk>                # i = 1-based chunk number (base36); chunk verbatim, still escaped as sent
+```
+
+Fresh pktids — a resend under the original pktid would be dropped by every relay's
+dedup and never reach a 2-hop receiver; `!CR` carries the index in its body instead,
+like `!BD`. Paced as a stream (§8), `reply_ttl` per §8/v1.22. A sender that holds
+nothing for that `<sof_pktid>` stays silent. `!CR` is L1: it never touches frame
+state, and a receiver that never asked (or whose frame is complete) discards it.
+
+**Receiver, on `!CR`:** place the chunk at n+i in the held message, clear the hole,
+re-render. If the message was already delivered partial, deliver the update in
+place (the book renderer's "fill the hole" path) — do not emit a second message.
+
+**Cost.** Nothing on the normal path. Per repair: one `!CN` (~34 B, 0.28 s) per
+receiver that has holes, one `!CR` per lost chunk (chunk + ~14 B, ≤ 0.55 s). At p =
+7 % on a 10-chunk broadcast heard by 3 endpoints that is ~2 `!CN` + ~2 `!CR` per
+message, a fifth of the message's own airtime, against a 58 % chance of delivering
+a hole.
+
+**Compatibility.** Old receivers ignore `!CN`/`!CR` as unknown L1 (§5 forward-compat
+rule) and keep working exactly as before. Old senders never answer `!CN`; the
+receiver's single ask costs one frame and times out. No flag day.
 
 **Heartbeat.** Every **60 s** (`LORA_HB_TX_MS`). ttl=1 → **never relayed** (the
 neighbor table reflects direct range only). Carries the last cached RSSI (no
@@ -1413,6 +1505,23 @@ only live in a superseded file stop being read.
 ---
 
 ## 12. Changelog
+
+- **v1.23 · 2026-09-14** — **Chat repair `!CN`/`!CR`** (§5). Chat was the one
+  plane with no repair; at the 6–15 % per-frame damage measured on 2026-09-11 a
+  10-chunk message reached the reader whole 42 % of the time and nobody could tell.
+  Hardware CRC (on since 09-14) rejects the damage in the radio but cannot name the
+  chunk — a rejected payload is unreadable — so repair keys on what *should* have
+  arrived, and the envelope already says: pktids are consecutive within a message
+  (§4) and a frame is exclusive to its sender (v1.19), so a receiver holding
+  `[SOF]`=n and `[EOF]`=n+k+1 knows every missing pktid. The chunk format gains
+  **no byte**; two L1 types are added: the receiver asks with a bitmap after the
+  §8 hold + `!GN` hash slot (broadcast → many receivers), the sender coalesces asks
+  over one slot window and resends each missing chunk once as `!CR` under a fresh
+  pktid with the index in the body (a resend under the old pktid dies in every
+  relay's dedup). `[SOF]\t<k>` was considered and deferred: both shipped receivers
+  match `[SOF]` exactly, so it is a receiver flag day for a number the envelope
+  carries anyway. Old nodes ignore the new L1 types. Analysis only — no
+  implementation yet.
 
 - **v1.22 · 2026-09-11** — **Reply ttl honours link margin** (§8). The v1.8
   hop-adaptive rule derived the reply ttl from the request's arrival ttl alone, so
