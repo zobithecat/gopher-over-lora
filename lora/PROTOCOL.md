@@ -9,7 +9,12 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.19** — _2026-09-08 (§5 pull addressing is per plane and
+**Protocol version: v1.21** — _2026-09-11 (§8/§10 Range: only infrastructure
+answers a broadcast `PING`; PONG slots are assigned, not hashed, on a 3×ToA grid;
+the PING cadence MUST cover the grid; a receiver scores per responder with a
+per-seq deadline)._
+
+**v1.19** — _2026-09-08 (§5 pull addressing is per plane and
 reads `caps`, home selection unchanged; §5 an open `[SOF]`…`[EOF]` frame is
 exclusive to its sender **and** expires on the receiver's idle timer)._
 
@@ -76,9 +81,10 @@ Heltecs drive the SX1262 directly via RadioLib. They interoperate because the PH
 matches.
 
 **Relays originate nothing.** `RAA`/`RBB` only re-flood other nodes' packets
-(`src`/`pktid` preserved) and never transmit under their own id, so a node that
-builds a neighbour table from received traffic never sees them — the T-Deck's
-Discovery app therefore lists endpoints only.
+(`src`/`pktid` preserved) and never transmit under their own id — with exactly two
+exceptions, both opt-in observability: the `!RS` status beacon (v1.17) and a `PONG`
+to a Range `PING` (v1.21, §10). A node that builds a neighbour table from ordinary
+traffic never sees them — the T-Deck's Discovery app therefore lists endpoints only.
 
 **Which means no monitoring tool can list a relay either, and an empty relay row
 is not a fault.** This has cost time twice now, so it belongs in the spec rather
@@ -845,8 +851,10 @@ candidate pin low and watching for an RPM drop. Runs for minutes and reports via
   to gate — it is the one that opens a firmware path.
 - Optional local failsafe: no `!FAN` heard for a configured period → revert
   to a configured duty (off by default; a pure local policy, not on-air).
-- Fans also send HB (ttl=1) and answer Range PING with a scheduled PONG, so
-  placement can be verified with the T-Deck Range app.
+- Fans also send HB (ttl=1). Since v1.21 a fan **does not answer a broadcast
+  `PING`** — only infrastructure does (§10) — but it MUST answer a `PING`
+  addressed to it (`PING\t<seq>\t<id>\t<fan-id>`), so placement can still be
+  verified one fan at a time from the T-Deck Range app.
 
 **Broadcaster-agnostic by construction.** Receivers key on `rev`/`art_id`,
 never on the envelope `src` — no authority is bound to the edge router's
@@ -974,7 +982,7 @@ guarantee unnecessary to trust.
 |-------|------|--------|-----|
 | L2 | **text** (multi-packet) | `[SOF]` · `<chunk>`… · `[EOF]` | 3 |
 | L0 | **heartbeat** | `HB` \| `HB\t<id>` \| `HB\t<id>\trssi=<v>` | **1** |
-| L0 | **range ping** | `PING\t<seq>\t<id>` | 3 |
+| L0 | **range ping** | `PING\t<seq>\t<id>[\t<dst>]` | 3 |
 | L0 | **range pong** | `PONG\t<seq>\t<id>` | 3 |
 | L1 | **system** | `!<TYPE>\t…` (registry above) | 3 (per-type) |
 
@@ -1137,6 +1145,42 @@ Pure random jitter collapses as soon as three nodes share a window; hashing the 
 id gives each node its own slot, so a fleet-wide query does not turn into a pile-up.
 **"4 × ToA" always means the ToA of the packet just received**, never of the reply.
 
+**Range PONG grid (v1.21).** PONG is the one deferred reply whose responders are
+few, fixed and known in advance, so it does not use the hash: infrastructure nodes
+carry an **assigned** slot number in their configuration and
+
+```
+pong_at = 4 × ToA_rx + 3 × ToA_rx × slot        # slot = 0 … S−1, assigned, unique
+```
+
+Three findings from the 2026-09-10/11 bench runs fix the three numbers:
+
+- **3 × ToA spacing, not 2.** With 2 × ToA a slot is exactly one PONG (ToA) plus
+  one relay forward of the previous slot's PONG (ToA): zero guard. P11 answered
+  2/33 PINGs that F00 also answered and 7/14 that F00 did not — the relay's
+  forward of F00's PONG was landing on P11's slot. At 3 × ToA the same pair went
+  to 44 both / 11 / 6 and the damaged frame at +2.0 s disappeared (28/47 → 3/68).
+- **Assigned, not hashed.** `FNV1a mod 8` puts two of five nodes in one slot with
+  p = 0.79. P10 and P11 shared a slot for two days and were heard 1–5 % of the
+  time each at −12 … −19 dBm; the collision was invisible to both senders and
+  only a third receiver's per-seq table showed it.
+- **The PING cadence MUST cover the grid.** The last slot answers at
+  `(4 + 3 × (S−1) + 2) × ToA_rx` after the PING left (the +2 is the PING's own
+  air time and the PONG's). With S = 8 and a 30 B PING that is 6.9 s; at a 5 s
+  cadence PING N+1 left before slot 6 answered PING N (at 6.1 s), and a responder holding one
+  pending PONG dropped the older one: P10 answered 13 % at 5 s and 86 % at 10 s
+  with no firmware change in between. **A sender MUST NOT ping faster than the
+  grid it is asking into**, and a responder MAY hold only one pending PONG.
+
+The grid is short because the responder set is (§10): four infrastructure nodes at
+30 B are `(4 + 9 + 2) × 0.255 s = 3.8 s`, which a 5 s cadence covers.
+
+`S` is a deployment constant and the **sender** must know it too — the cadence floor
+is computed on the pinging device, so `S` is configured there alongside the slot
+assignments on the responders. The passive panel (§10) is the sanity check: a sender
+that hears more distinct `!RB`/`!RS` ids than its `S` has a stale config and SHOULD
+widen its cadence to the count it actually hears.
+
 **Relay LBT (listen-before-talk).** `scanChannel()` (CAD) before every forward;
 transmit only on `RADIOLIB_CHANNEL_FREE`; short backoff + re-listen. **Do NOT** add
 a pre-forward *hold* on the relay — it makes the relay deaf during a burst and
@@ -1246,29 +1290,56 @@ integrity guarantee that actually matters for content.
 
 ---
 
-## 10. Range test & hop counting  (T-Deck)
+## 10. Range test & hop counting
 
-The Range app sends a `PING` every **5 s** (when "TX beacon" is ON) and scores the
-reply. It is **relay-aware**:
+The Range app sends a `PING` (10 s default, 5 s, or 2 s walk — the 2 s mode is
+**addressed `PING` only**, since even a four-responder broadcast grid is 3.8 s and
+§8 forbids pinging faster than the grid) and scores what comes back. It measures **reachability of the infrastructure from where the device is**,
+which fixes who answers and how the numbers are kept.
 
-- A `PING` counts as **delivered** if a `PONG` for its seq returns by **any** path
-  (direct or relayed) before the next PING — reachable-through-a-relay is *not*
-  loss. `loss` = PINGs with no PONG at all.
-- **Dedup per seq:** each seq is counted once, on the **first** copy — the direct
-  one when the direct link is up (shortest path arrives first), else the best
-  relayed copy.
+**Who answers (v1.21).** A broadcast `PING` (no `<dst>`) is answered **only by
+nodes that emit `!RB` or `!RS`** — routers and relays. Fans, pagers and other
+devices stay silent. A `PING` with a fourth field `<dst>` is answered **only** by
+that node, whatever its role. This is what keeps the reply grid (§8) short and the
+airtime per PING bounded by the deployment, not by the number of people carrying
+a device: every extra responder is one more PONG plus one forward per relay.
+
+**Scoring is per responder, per seq (v1.21).** The old "loss = PINGs with no PONG
+by the next PING" produced one number for a mesh that now has four things
+answering, and the next-PING rule read a PONG parked behind a chat frame (§5
+v1.19, ≤ one frame) as loss. A receiver keeps, for every responder id it hears,
+its own count, hop mix and RSSI, and every seq carries its own deadline:
+
+```
+deadline = (1 + 4 + 3 × (S−1) + 1) × ToA_ping + one parked frame + slack
+```
+
+A PONG after the deadline is counted `late`, never discarded, and never undoes the
+miss — the number has to stay honest about the cadence it was taken at. A miss is
+classified from the receiver's own log: **self-inflicted** if its own TX overlapped
+the reply window, **channel-busy** if it heard someone else's frame there, **silent**
+otherwise.
+
+- **Dedup per (src, seq):** envelope dedup already collapses relayed copies, so what
+  reaches the app is one PONG per responder per seq — the unit the stats want.
 - **Hops** = `RELAY_TTL_MESH − ttl` of the received PONG → `0 = direct`, `1`, `2`.
-  This **assumes the origin sent at `RELAY_TTL_MESH`**. For a type originated at
-  ttl=1 the arithmetic is meaningless (a direct packet reads as 2 hops); HB is
-  special-cased, and any future ttl=1 type must report hops as unknown.
-  The reply's ttl already carries it; no extra protocol.
-- Display: `RSSI/SNR (direct|1 hop|2 hop)`, a stats line
-  `direct N  1-hop N  2-hop N`, and a per-session CSV
-  `time,dir,seq,hops,rssi,snr,lat,lon`.
+  This assumes the origin sent at `RELAY_TTL_MESH`. A ttl=1-by-design line (HB,
+  `!RB`, `!RS`) received at ttl=1 is direct; a receiver that logs hops MUST log the
+  raw ttl beside it, because the hop count is an interpretation and the list of
+  ttl=1 types goes stale (router replies to addressed pulls are ttl=1 too).
+- **Passive panel.** Router `!RB` beacons carry RSSI every 60 s and relay `!RS`
+  beacons carry heard/fwd/drop: link quality and forwarder health with no PING at
+  all. A Range display SHOULD show these whether or not TX is on.
+- **Log rows** (T-Deck SD rxlog): the PING is its ordinary `tx` row (with ToA),
+  `pong <len> <rssi> <snr> <src> h<hops> t<ttl> seq <n> [late] <lat>,<lon>`,
+  `miss 0 0 0.0 seq <n>`; `gps` rows every 5 s while Range is open, `rtc` rows on
+  every clock sync so a file logged with millis only can still be placed in time.
 
-Co-located (the RF nodes on one desk) this reads mostly `direct` with occasional
-`1hop`; spread out, hops rise as the relay actually bridges.
-
+**Why the second field of `PONG` is the responder.** `PONG\t<seq>\t<id>` names
+the node that answered, not the node that asked — a receiver filtering PONGs by
+"is this my test?" on that field throws every reply away (it did, for one whole
+run). The seq is the only handle; a PONG for a seq the receiver never sent is
+another node's test.
 ---
 
 ## 11. Where to change things
@@ -1314,6 +1385,23 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.21 · 2026-09-11** — **Range: infrastructure responders, assigned 3×ToA
+  grid, cadence ≥ grid, per-responder scoring** (§8, §10, §5 fan rule, L0 `PING`
+  gains an optional `<dst>`). Four bench runs on 09-10/11 with a third receiver
+  (T-Deck SD log) keeping a per-responder, per-seq table found, in order: P10 and
+  P11 in one hashed slot (heard 1–5 % each at −12 dBm, invisible to both senders);
+  a 1×ToA grid with zero guard; a 2×ToA grid that a relay's forward of the previous
+  slot still trampled (P11 19 %); a 3×ToA grid that fixed it (P11 74 %, the +2.0 s
+  damaged frame 28/47 → 3/68); and then P10 at 13 % on a 5 s cadence versus 86 %
+  at 10 s with no firmware change, because slot 6 answers at 6.2 s. The grid is
+  therefore assigned (no hash), 3×ToA, and the cadence MUST cover it; and it is
+  short because only routers and relays answer a broadcast `PING` — a fan or
+  pager answers only when addressed. Scoring moves from "one loss number by the
+  next PING" to per responder with a per-seq deadline, so a reply parked behind a
+  §5 frame is `late`, not lost, and a miss is classified from the receiver's own
+  log. Records that `PONG`'s id field is the responder, which one implementation
+  used as a filter and thereby discarded every reply for a run. Numbered v1.21
+  because #23 holds v1.20.
 - **v1.19 · 2026-09-08** — **Pull addressing per plane, and frame
   exclusivity** (§5). Two rules for two things the fleet hit that the spec
   permitted; neither changes the wire format. (1) A pull is addressed to the
