@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.21** — _2026-09-11 (§8/§10 Range: only infrastructure
+**Protocol version: v1.22** — _2026-09-11 (§8 reply ttl honours link margin: a
+request that arrived direct below −95 dBm is answered at ttl ≥ 2, so the reply
+gets the relay cover the request had)._
+
+**v1.21** — _2026-09-11 (§8/§10 Range: only infrastructure
 answers a broadcast `PING`; PONG slots are assigned, not hashed, on a 3×ToA grid;
 the PING cadence MUST cover the grid; a receiver scores per responder with a
 per-seq deadline)._
@@ -1118,6 +1122,31 @@ A directly reachable requester is served at ttl=1 — one third of the airtime �
 a 2-hop requester still gets ttl=3. Flat ttl=1 would be cheaper still but breaks the
 service: the request travels 3 hops and the reply would never come back.
 
+**…but "arrived direct" is not "reachable direct" (v1.22).** The rule above reads
+the request's ttl and nothing else. A request that crawled in on the direct path
+at −110 dBm still arrives with `ttl_arrived = 3`, so the router answers at ttl=1 —
+and a ttl=1 reply is the one frame in this protocol **no relay may carry**. The
+requester's own transmit had relay cover (its relayed copy reached the router at
+−88 dBm, ttl=2); the reply is denied it. Measured across one floor (2026-09-11,
+E01 → T-Deck): every pull arrived direct at −110 … −114 dBm and was answered at
+ttl=1; one 20-chunk page needed seven `!BQ`/`!BN` rounds, and each `!GL` menu
+came back 2 of 4 headlines. In the same minutes the Range `PONG` (ttl=3) from the
+same router reached the same device via a relay 5 times out of 10. When the
+direct copy of a request died and only the relayed copy arrived, the router
+answered at ttl=2 and every one of those replies was received.
+
+So the reply ttl MUST also honour link margin:
+
+```
+reply_ttl = hops + 1
+if rssi_rx < −95 dBm or snr_rx < 5 dB:  reply_ttl = max(reply_ttl, 2)
+```
+
+A reply at ttl=2 costs one forward per relay in range and buys the relay cover
+the requester already had. A router that also keeps the relayed duplicate of a
+request (§7) MAY use "heard this request twice" as the same signal — the duplicate
+is proof a relay covers that requester — but the RSSI rule needs no extra state.
+
 **A request is never answered immediately** — the requester is still turning
 its radio around, and §8's Range PONG measurement (100 % loss when inline)
 applies to every request/reply pair, not only to PONG. Hold for **4 x ToA of
@@ -1385,6 +1414,17 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.22 · 2026-09-11** — **Reply ttl honours link margin** (§8). The v1.8
+  hop-adaptive rule derived the reply ttl from the request's arrival ttl alone, so
+  a request that barely made it on the direct path (−110 … −114 dBm, one floor
+  down) was answered at ttl=1 — the one ttl no relay may forward — while the
+  requester's own frame had reached the router a second time via a relay at
+  −88 dBm. One 20-chunk book page took seven rounds; every headline menu arrived
+  2 of 4. The Range `PONG` at ttl=3 from the same router crossed the same floor
+  via a relay 5 times in 10, and the replies the router did send at ttl=2 (when
+  only the relayed request copy arrived) were all received. Rule: below −95 dBm
+  or 5 dB SNR on the request, reply at ttl ≥ 2. Router-side change only; devices
+  need nothing. Numbered after #24 (v1.21).
 - **v1.21 · 2026-09-11** — **Range: infrastructure responders, assigned 3×ToA
   grid, cadence ≥ grid, per-responder scoring** (§8, §10, §5 fan rule, L0 `PING`
   gains an optional `<dst>`). Four bench runs on 09-10/11 with a third receiver
