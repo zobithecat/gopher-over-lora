@@ -81,9 +81,10 @@ Heltecs drive the SX1262 directly via RadioLib. They interoperate because the PH
 matches.
 
 **Relays originate nothing.** `RAA`/`RBB` only re-flood other nodes' packets
-(`src`/`pktid` preserved) and never transmit under their own id, so a node that
-builds a neighbour table from received traffic never sees them — the T-Deck's
-Discovery app therefore lists endpoints only.
+(`src`/`pktid` preserved) and never transmit under their own id — with exactly two
+exceptions, both opt-in observability: the `!RS` status beacon (v1.17) and a `PONG`
+to a Range `PING` (v1.21, §10). A node that builds a neighbour table from ordinary
+traffic never sees them — the T-Deck's Discovery app therefore lists endpoints only.
 
 **Which means no monitoring tool can list a relay either, and an empty relay row
 is not a fault.** This has cost time twice now, so it belongs in the spec rather
@@ -1165,14 +1166,20 @@ Three findings from the 2026-09-10/11 bench runs fix the three numbers:
   only a third receiver's per-seq table showed it.
 - **The PING cadence MUST cover the grid.** The last slot answers at
   `(4 + 3 × (S−1) + 2) × ToA_rx` after the PING left (the +2 is the PING's own
-  air time and the PONG's). With S = 8 and a 30 B PING that is 6.4 s; at a 5 s
-  cadence PING N+1 left before slot 6 answered PING N, and a responder holding one
+  air time and the PONG's). With S = 8 and a 30 B PING that is 6.9 s; at a 5 s
+  cadence PING N+1 left before slot 6 answered PING N (at 6.1 s), and a responder holding one
   pending PONG dropped the older one: P10 answered 13 % at 5 s and 86 % at 10 s
   with no firmware change in between. **A sender MUST NOT ping faster than the
   grid it is asking into**, and a responder MAY hold only one pending PONG.
 
 The grid is short because the responder set is (§10): four infrastructure nodes at
 30 B are `(4 + 9 + 2) × 0.255 s = 3.8 s`, which a 5 s cadence covers.
+
+`S` is a deployment constant and the **sender** must know it too — the cadence floor
+is computed on the pinging device, so `S` is configured there alongside the slot
+assignments on the responders. The passive panel (§10) is the sanity check: a sender
+that hears more distinct `!RB`/`!RS` ids than its `S` has a stale config and SHOULD
+widen its cadence to the count it actually hears.
 
 **Relay LBT (listen-before-talk).** `scanChannel()` (CAD) before every forward;
 transmit only on `RADIOLIB_CHANNEL_FREE`; short backoff + re-listen. **Do NOT** add
@@ -1285,8 +1292,9 @@ integrity guarantee that actually matters for content.
 
 ## 10. Range test & hop counting
 
-The Range app sends a `PING` (10 s default, 5 s, or 2 s walk) and scores what comes
-back. It measures **reachability of the infrastructure from where the device is**,
+The Range app sends a `PING` (10 s default, 5 s, or 2 s walk — the 2 s mode is
+**addressed `PING` only**, since even a four-responder broadcast grid is 3.8 s and
+§8 forbids pinging faster than the grid) and scores what comes back. It measures **reachability of the infrastructure from where the device is**,
 which fixes who answers and how the numbers are kept.
 
 **Who answers (v1.21).** A broadcast `PING` (no `<dst>`) is answered **only by
