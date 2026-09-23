@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.22** — _2026-09-11 (§8 reply ttl honours link margin: a
+**Protocol version: v1.23** — _2026-09-23 (§5 vehicle plane `!CAR`: a car-mounted
+node's parked status beacon; §10 an addressed `PING` is also the wake signal for
+a node that deep-sleeps between beacons)._
+
+**v1.22** — _2026-09-11 (§8 reply ttl honours link margin: a
 request that arrived direct below −95 dBm is answered at ttl ≥ 2, so the reply
 gets the relay cover the request had)._
 
@@ -335,6 +339,8 @@ doesn't know a new system type simply never shows it.
 !FO\t<id>\tUP\t<ip> | !FO\t<id>\tDOWN     ← fan OTA window state (v1.18, live — see below)
 !FH\t<id>\tSTART|ABORT|DONE\t<detail>     ← fan PWM-pin hunt report (v1.18, live)
 !RS\t<id>\t<up_s>\t<heard>\t<fwd>\t<drop>  ← relay status (v1.17, OPTIONAL — see below)
+!CAR\t<id>\t<st>\t<t_c>\t<rh>\t<hpa>\t<vbat_mv>\t<up_s>\t<nbr>
+                                          ← vehicle status beacon (v1.23, live — see below)
 !SR\t…                                    ← reserved: situation report uplink
                                             (small nodes → edge router, slotted; v1.9)
 !BL\t<have_rev>                            ← book catalog request  (v1.10, live — see below)
@@ -808,6 +814,75 @@ in a neighbour table, and does not let hop arithmetic name a forwarder — a
 relayed frame still carries the origin's `src` (§4), and it must, or dedup stops
 working past one hop. `!RS` answers "is RAA alive", never "did RAA forward
 this".
+
+### Vehicle plane — `!CAR`  (v1.23, live)
+
+A car-mounted node (`P01`, XIAO ESP32S3 + Wio-SX1262, LiPo, SHT35) that has no
+screen of its own. While the car is driven it is an ordinary endpoint on vehicle
+power. Parked, it runs on its own cell and its job is to report, from a car park
+that is usually outside anyone's direct range, that it is alive, how hot the cabin
+is and how much battery it has left. That is what the beacon carries and why it
+is relayed.
+
+```
+!CAR\t<id>\t<st>\t<t_c>\t<rh>\t<hpa>\t<vbat_mv>\t<up_s>\t<nbr>
+```
+
+| field | meaning |
+|-------|---------|
+| `id` | the vehicle node's 3-char routing id, same as the envelope `src` (the `!FS`/`!RS` convention) |
+| `st` | status token. **First char** `P` = parked (own battery) / `D` = driving (vehicle power). Following chars are flags: `H` = cabin overheat (≥ 60 °C by default — LiPo hazard), `L` = parked and battery low (≤ 15 % by default). A receiver MUST ignore flag characters it does not know |
+| `t_c` | cabin temperature °C, one decimal (`-12.3`); `-` = no sensor |
+| `rh` | relative humidity %, one decimal; `-` = no sensor or a pressure-only part |
+| `hpa` | pressure hPa, integer; `-` = none |
+| `vbat_mv` | battery mV; `-` = no divider wired. Percent is **not** carried — a receiver derives it from a 1-cell LiPo OCV curve (4200 = 100 %, 3840 = 50 %, 3690 = 10 %, 3270 = 0 %). With `st` = `D` the reading is the charge voltage and reads high |
+| `up_s` | seconds since boot; a counter that resets is a node that rebooted |
+| `nbr` | nodes the car currently hears, direct or relayed (its discovery table) |
+
+Worst case ≈ 46 B, inside the ≤ 60 B line budget. New fields go on the **end** only;
+a receiver reads the first nine and ignores the rest.
+
+**Rules, all MUST:**
+
+- **L1, beacon-class under §8a.** A periodic unsolicited frame: it defers to
+  stream announces (`!GR`/`!BR`/`!VA`) and yields at most one of its own periods.
+- **ttl = `RELAY_TTL_MESH` (3).** Unlike `!RB`/`!RS`, this beacon exists to cross
+  the gap from the car park to the building, so it is relayed and §10's hop
+  arithmetic is valid for it. A ~65 B frame with envelope is ≈ 0.45 s at SF9; at
+  the cadences below that is under 1 % of the channel even through two relays.
+- **Cadence.** Awake and parked: 300 s + 0–10 s jitter. Asleep (below): one
+  beacon per timer wake, 180 s by default. Driving: off. Never below 60 s — the
+  same reasoning as `!RS`'s ≥ 120 s.
+- **One extra beacon on a transition** — `D→P` (15 s after parking), `P→D` (5 s
+  after leaving), and when `H` or `L` is first raised. The §8a cap for these
+  one-offs is 60 s.
+- **`HB` is unchanged.** The vehicle is an endpoint and keeps its ttl=1 `HB` every
+  60 s while awake; neighbour tables come from `HB`, remote status from `!CAR`.
+- **Legal profile (§2).** It is an outdoor, unattended node: EIRP ≤ 14 dBm and
+  LBT before every transmission.
+
+**Sleep and wake.** Parked, the node stays fully awake for 30 min (so a phone can
+attach over BLE and chat), then deep-sleeps. Asleep it still listens: the SX1262
+runs RX duty-cycling and raises DIO1 on any received frame, which wakes the ESP32;
+the node resumes the radio without resetting it and reads the frame that woke it
+out of the chip's RX buffer. Every wake costs a few hundred ms of boot, so what
+happens next depends on the frame:
+
+| what woke it | behaviour |
+|--------------|-----------|
+| timer (180 s) | measure, send `!CAR`, advertise BLE for ~15 s, sleep |
+| any frame not addressed to it (`HB`, `!RB`, someone else's chat) | process it, stay ~25 s for the rest of a frame, sleep |
+| **addressed `PING`** (`PING\t<seq>\t<id>\t<dst>` with `<dst>` = its id, §10), an L2 message, or a BLE connection | answer as usual **and stay awake 30 min** |
+
+So the addressed `PING` doubles as the wake signal: a T-Deck or a router that
+wants the car reachable (for chat, or to attach the dashboard) pings it once and
+gets a `PONG` back plus half an hour of a normally responsive node. No new frame
+type is needed for this and none is added.
+
+**Receivers.** Never in chat. Update the node table's status column; show `H`
+prominently — a LiPo in a parked car in summer is a real fire risk, and the flag is
+the only warning anyone gets. The frame is unauthenticated (DOCTRINE D5) and is
+read-only telemetry: it triggers no action anywhere.
 
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
@@ -1333,6 +1408,12 @@ that node, whatever its role. This is what keeps the reply grid (§8) short and 
 airtime per PING bounded by the deployment, not by the number of people carrying
 a device: every extra responder is one more PONG plus one forward per relay.
 
+**An addressed `PING` is also a wake-up (v1.23).** A node that deep-sleeps between
+its beacons (the vehicle plane, §5) treats a `PING` carrying its id as the signal
+to stay awake — 30 min of ordinary reachability after the `PONG`. Senders that
+want to talk to such a node ping it first; a broadcast `PING` does not wake it,
+by the rule above.
+
 **Scoring is per responder, per seq (v1.21).** The old "loss = PINGs with no PONG
 by the next PING" produced one number for a mesh that now has four things
 answering, and the next-PING rule read a PONG parked behind a chat frame (§5
@@ -1414,6 +1495,16 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.23 · 2026-09-23** — **Vehicle plane `!CAR`** (§5) and **addressed `PING`
+  as wake signal** (§10). A car-mounted endpoint (`P01`) beacons cabin
+  temperature/humidity/pressure, battery mV, uptime and neighbour count with
+  `P`/`D` state and `H` (overheat) / `L` (low battery) flags, at ttl=3 so the car
+  park reaches the building; 300 s awake, 180 s per sleep wake, off while driving.
+  Parked it deep-sleeps with the SX1262 in RX duty cycle, wakes on DIO1 for any
+  frame, and stays up 30 min on an addressed `PING`, an L2 message or a BLE
+  connection — reusing v1.21's `<dst>` field rather than adding a frame. Minor:
+  unknown `!` types drop silently on every other node. Implementation:
+  `pager-lora-seeeed/pager-vehicle`; the edge router observes it (`state.cars`).
 - **v1.22 · 2026-09-11** — **Reply ttl honours link margin** (§8). The v1.8
   hop-adaptive rule derived the reply ttl from the request's arrival ttl alone, so
   a request that barely made it on the direct path (−110 … −114 dBm, one floor
