@@ -22,6 +22,7 @@
 | 04 | [충돌 회피 메커니즘](04-collision-avoidance.md) | CSMA/CA의 실제 효과, 숨은단말 민감도, ACK·재전송, 권장 스택 |
 | 05 | [재난통신 비교·평가](05-disaster-comms-comparison.md) | PS-LTE/LMR/셀브로드캐스트/LoRaWAN/Meshtastic/위성/DTN 대비 위치, CAP-lite, 시험 게이트 |
 | — | [설계 독트린](DOCTRINE.md) | **상위 규범** D1–D5: 텍스트 우선 · PHY CRC 유예(마감 있음) · 단일 건물 스코프 · AAODV=백홀 전용 · 가용성>인증 |
+| — | [**BLE 링크 사양**](BLE_LINK.md) | **폰 ↔ 노드 BLE 계약 (v1.0, live)**: T-Deck 게이트웨이(봉투 투명 전달·패스키 본딩) / 차량 페이저 대시보드(NUS JSON) 두 프로파일, 앱이 지켜야 할 규칙. 메시 프로토콜은 한 바이트도 안 바뀜 |
 | 06 | [v1.8 실행안](06-v1.8-plan.md) | 01–05 + 리뷰 전 항목 **처분표**(채택/연기/기각) · v1.8 normative 문안 · 작업 패키지 · 정오표 |
 
 - [`tools/airtime.py`](tools/airtime.py) — **모든 수치를 재현하는 계산기** (의존성 없음)

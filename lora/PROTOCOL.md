@@ -58,6 +58,11 @@ page at a time, pulled by the reader)._
 Design decisions above this spec live in [`DOCTRINE.md`](DOCTRINE.md) (D1–D5); the
 disposition of every audit finding is in [`06-v1.8-plan.md`](06-v1.8-plan.md).
 
+**Companion specs**, each versioned on its own: [`VOICE.md`](VOICE.md) (voice plane
+payloads carried by both bearers) and [`BLE_LINK.md`](BLE_LINK.md) (how a phone app
+attaches to a node over BLE — the T-Deck gateway and the vehicle-pager dashboard
+profiles). Neither changes a byte of what this document puts on the air.
+
 Versioning: **major** = incompatible on-air change (envelope or PHY flag-day —
 every node must be reflashed together); **minor** = backward-compatible addition
 (old nodes keep working, possibly ignoring new traffic). Each changelog entry

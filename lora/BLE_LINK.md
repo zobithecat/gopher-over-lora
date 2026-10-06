@@ -1,0 +1,343 @@
+# BLE link — phone ↔ LoRa node  (v1.0, live)
+
+> **Status: current-state spec, describes what the firmware does today (2026-10-06).**
+> The mesh protocol is [`PROTOCOL.md`](PROTOCOL.md) and **this document changes none
+> of it** — not one byte on the air. It specifies the *other* hop: how a phone app
+> attaches to a mesh node over Bluetooth LE, what crosses that link in each
+> direction, and what the app is and is not allowed to do with it.
+>
+> Reference implementations: the T-Deck gateway (`t-deck-os/src/main.cpp`, `gw_*`;
+> design notes in `t-deck-os/docs/BLE_GATEWAY.md`), the vehicle pager dashboard
+> (`pager-lora-seeeed/pager-vehicle/ble_dash.cpp`), the two single-file web clients
+> (`t-deck-os/docs/console.html`, `pager-lora-seeeed/docs/index.html`) and the
+> native app that implements both profiles (`v-mesh-coordinator`).
+
+## 0. One sentence
+
+**The node is the BLE peripheral and the mesh endpoint; the phone is the central
+and a UI.** The phone speaks with the node's identity (`src`), is filtered by the
+node's policy, and never puts a frame on the air itself. "Phone-per-identity"
+(sub-addressing) is a later problem and not this document's.
+
+Two nodes expose a BLE link today, and they chose **opposite designs** for the
+same reason — what the node can afford to do:
+
+| profile | node | what crosses the link | who parses the mesh |
+|---|---|---|---|
+| **A · Gateway** (§2) | T-Deck `TFF` | mesh lines **verbatim** — `R\|src\|pktid\|ttl\|payload`, one per notification | **the phone** — it is a full §5 endpoint on the receive side |
+| **B · Dashboard** (§3) | vehicle pager `P01` | **JSON lines** the node already interpreted — status, node table, chat, alerts | **the node** — the phone renders |
+
+A has no UI of its own worth protecting and a lot to debug, so it passes the mesh
+through untouched and lets the phone see everything. B has no screen at all, deep
+sleeps on a LiPo, and keeps a 16-message history for a phone that is usually not
+there; it owns the state and ships a summary. An app that supports both maps them
+onto one model (§4); the model is the same because the mesh is the same.
+
+## 1. Discovery and identification
+
+Both profiles advertise their **128-bit service UUID in the advertising PDU** and
+the device name in the scan response (a 128-bit UUID plus flags leaves no room for
+a name in 31 B). An app MUST select by service UUID and MAY fall back to the name
+prefix; a scan filtered on both UUIDs finds every node that has a link.
+
+| profile | service UUID | advertised name | interval |
+|---|---|---|---|
+| A · Gateway | `7e4c0001-0000-4c6f-5261-54446b4f5300` (tail is ASCII "LoRa TDkOS") | `T-Deck OS` | stack default |
+| B · Dashboard | `6e400001-b5a3-f393-e0a9-e50e24dcca9e` (Nordic UART Service) | `PAGER-<id>` (e.g. `PAGER-P01`) | 152.5 ms driving · 546.25 ms parked |
+
+Both request **MTU 247**; iOS grants 185, so a payload of ≤ 182 B is the practical
+unit and both nodes size their notifications to `MTU − 3`.
+
+**Profile B is not always there to be found.** A parked vehicle node deep-sleeps
+(PROTOCOL.md §5 vehicle plane) and advertises for only ~15 s per 180 s timer wake.
+An app that cannot find it either waits for the next window or has another node
+send an **addressed `PING`** (`PING\t<seq>\t<id>\tP01`, §10), which keeps it awake
+for 30 min. A BLE connection itself is also a wake signal: once attached, the node
+does not sleep until the phone has been gone for a minute.
+
+## 2. Profile A — Gateway (T-Deck)
+
+### 2.1 Characteristics
+
+| characteristic | UUID tail | properties | content |
+|---|---|---|---|
+| RX line | `…0002` | notify | one received mesh line, **the envelope verbatim** (`R\|src\|pktid\|ttl\|payload`), truncated at 200 B — or a note meta line (§2.3) |
+| TX line | `…0003` | write, **authenticated** | chat text from the phone; the node applies framing and policy (§2.4) |
+| Status | `…0004` | read **authenticated**, notify | human-readable `key=value` string, every 2 s (§2.5) |
+| Note blob | `…0005` | notify | an assembled voice note, in `[seq,total]`-headed pieces (§2.3) |
+| Control | `…0006` | write, authenticated | node settings; today only the clock (§2.6) |
+
+### 2.2 Receive path: the mesh, verbatim
+
+Every line the node's `lora_rx_dispatch` accepts — after its own CRC/grammar check
+and **after its own dedup** — is pushed to the phone **unmodified**, one line per
+notification. Nothing is filtered: `HB`, `!RB`, `[SOF]`, chunks, `[EOF]`, `PONG`,
+every L1 type the node does or does not understand.
+
+This makes the phone a **PROTOCOL.md §5 receive endpoint**, and the obligations
+follow:
+
+- It MUST parse the envelope with the §4 rule (split the first four `|`, 5th field
+  opaque, strip trailing CR/LF/NUL, reject `ttl > 3` and a bad `src`). The node
+  has already done this once; the phone repeats it because the queue (below) is
+  byte-oriented and the check is two lines.
+- It MUST **dedup on `(src, pktid)`** itself (§7, ring ≥ 128). The node dedups
+  before pushing, so duplicates are rare on this link — but a reconnect, a replayed
+  queue or a second gateway makes them possible, and the cost of the ring is nil.
+- It MUST reassemble L2 **per envelope `src`** with an idle timer (§5 v1.19:
+  20–30 s), strip the `!!` escape inside an open frame, decode `[NL]`, dispatch
+  `!`-lines out of band without touching frame state, and deliver an expired frame
+  **marked partial** rather than dropping it. The web console does not do this (it
+  shows chunks as they come); a chat UI must.
+- Hop arithmetic is §10's: `hops = 3 − ttl` for types that originate at ttl 3;
+  `HB`, `!RB`, `!RS` are ttl=1 by design and report *direct* or *unknown*, never 2.
+- **The link carries no per-frame RSSI/SNR.** The node's last values ride in the
+  Status string (§2.5) at 2 s cadence; an app that shows signal per node on this
+  profile is showing the gateway's last reading, and should say so.
+
+**Queue and loss.** The node keeps a 32-slot ring in PSRAM, fed from the radio
+path and drained on the main loop at ≥ 20 ms per notification. The radio path
+**never blocks on the phone**: no phone connected → nothing is queued; queue full →
+the line is dropped. There is no replay on reconnect. A phone that was away missed
+what it missed, which is the right trade for a node whose first job is the radio.
+
+### 2.3 Voice notes
+
+The node assembles, repairs and parity-recovers a voice note itself (VOICE.md
+§4.4) and ships **only the finished result**, so the phone never re-implements
+repair. On completion two things arrive:
+
+1. On **RX line**, one meta line — recognisable because it does not start with
+   `R|`:
+   ```
+   N <src> <vid:04X> c<codec> <bytes>B [parity ][partial ]<caption>
+   ```
+   e.g. `N P10 1A2B c1 300B parity 3층 대피로 안내`. `src` is the voice address
+   rendered as a routing id, `codec` is the VOICE.md mode index, `parity` means
+   the XOR chunk was used, `partial` means the playable prefix is shorter than the
+   announced length.
+2. On **Note blob**, `total` notifications of `[seq, total] + up to 160 B` of raw
+   Codec2 frames, `seq` from 0. Concatenate in `seq` order; a missing piece is a
+   BLE loss, not a radio one, and the current firmware does not re-send it.
+
+Decoding on the phone (libcodec2) is the app's job and is **v2** of the app plan
+(`BLE_GATEWAY.md` §5); every client today counts and stores the bytes.
+
+### 2.4 Transmit path: chat text only
+
+The phone writes **one chat line** (UTF-8, no terminator) to TX line. The node:
+
+- **refuses** a line that is empty, starts with `!` (system line — one app bug
+  must not put an `!AL` on the air), starts with `R|` (an envelope — the phone is
+  not a relay) or starts with `[` (frame marker — the node frames, not the phone);
+- hands anything else to the **same sender the on-device chat uses**: `[<id>] `
+  prefix, UTF-8-safe split into ≤ 60 B chunks with the `!!` escape budgeted at
+  59 B, `[SOF]`/`[EOF]`, ttl 3, LBT, §8 pacing, §8a self-deferral.
+
+One write therefore produces one whole L2 message. The phone SHOULD pre-cut on a
+character boundary to 60 B so that what it shows as sent is what went out; the
+node cuts the same way if it does not. There is no completion notification on
+this profile — the write response is the acknowledgement that the node *accepted*
+the line, and the message's own chunks do **not** echo back on RX line (the node
+does not push its own transmissions).
+
+### 2.5 Status
+
+A **human-readable, space-separated `key=value` string**, re-read on connect
+(§2.7) and notified every 2 s:
+
+```
+rssi=<dBm> snr=<dB> home=<router id|-> txq=<n> ok=<n> bad=<n> noise=<n> mtu=<n>
+```
+
+`rssi`/`snr` are the node's last received frame; `home` is its §5 router-plane
+home; `txq` its outbound queue depth; `ok`/`bad`/`noise` the §9 populations since
+boot (valid frames, failed CRC/grammar, detections that were never a frame); `mtu`
+the negotiated ATT MTU. It is human-readable **on purpose** — it doubles as the
+console header — and an app MUST tolerate unknown keys and missing ones.
+
+### 2.6 Control
+
+A short text command. Today exactly one is defined:
+
+| command | effect |
+|---|---|
+| `T<epoch_s>` | set the node's wall clock. Accepted when `epoch_s > 1 700 000 000` **and** the node has no clock yet **or** disagrees by more than 5 s. Each acceptance writes an `rtc … src=ble` row into the SD rxlog so a Range walk logged with `millis()` can be placed in time. |
+
+Anything else is ignored and logged. The app SHOULD send `T` once per connection,
+right after the Status read: in gateway mode the node has turned Wi-Fi off (no
+NTP — §2.7) and GPS may never fix indoors, so **the phone in the pocket is the
+node's clock**.
+
+### 2.7 Trust boundary
+
+The mesh is unauthenticated (DOCTRINE D5). The BLE link is **not**, because a
+T-Deck that any phone can write to is an injection gateway into the mesh.
+
+- **Bonding with a displayed passkey, forced on every connection.** The node shows
+  a fresh 6-digit code (`regenPassKeyOnConnect`), the phone types it, the result is
+  a bonded, MITM-resistant, 16-byte-key link. iOS uses random addresses, so a MAC
+  allow-list is meaningless — **the bond is the identity.**
+- **Status is `READ_AUTHEN`**, and that is what forces the bond: an app's first
+  action after discovery MUST be a read of Status. A fresh phone gets the pairing
+  prompt there; a cancelled prompt leaves the read failing and the writes refused,
+  which is the intended failure.
+- **Writes are authenticated**, notifications are not — a received mesh line is
+  public on the air anyway.
+- Gateway mode **turns Wi-Fi off** when the service starts: it returns ~40 KB of
+  internal RAM the GATT server needs and removes the 2.4 GHz coexistence hit on
+  the one link the phone uses. Consequence for the app: no NTP on the node (§2.6).
+- Everything the mesh requires of a sender — 60 B lines, framing, pacing,
+  deferral, the `!` rule — is **enforced on the node**. The phone is not trusted
+  to get it right and the policy exists in exactly one place.
+
+## 3. Profile B — Dashboard (vehicle pager)
+
+### 3.1 Characteristics (Nordic UART Service)
+
+| characteristic | UUID | properties | content |
+|---|---|---|---|
+| TX (device → phone) | `6e400003-…` | notify | **JSON object, one per line, `\n`-terminated**, fragmented to `MTU − 3` (≤ 180 B) with ≥ 6 ms between fragments |
+| RX (phone → device) | `6e400002-…` | write, write-without-response (`WRITE_AUTHEN` when a passkey is configured) | **text command, one per line, `\n`-terminated**; may be split across several writes |
+
+**Framing is the newline, on both directions.** A notification is a fragment,
+not a message: the phone MUST accumulate bytes and split on `\n`, and MUST decode
+UTF-8 **as a stream** so a Korean syllable cut by the fragment boundary survives.
+Symmetrically the node accumulates writes until `\n` (600 B command buffer; a
+longer line is discarded whole), so a phone sends a long `MSG` as ≤ 100 B pieces.
+
+**Line atomicity.** The node's 8 KB notify FIFO accepts a line only if it fits
+entirely; otherwise the **whole line is dropped** — half a JSON object is never
+sent. The phone should treat a parse failure as corruption, log it, and continue.
+
+### 3.2 Device → phone messages
+
+Every object has `t`. Numbers are JSON numbers, `null` where the node has no value.
+`age` (seconds) appears on **replayed** history (§3.4) and is `0` on live events;
+a client MUST use `now − age` as the event time, never the receive time.
+
+| `t` | when | fields |
+|---|---|---|
+| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) |
+| `st` | on subscribe, then every **5 s** | `parked` · `sensor` (`SHT3x`/`BME280`/`BMP3xx`/`none`) · `temp` · `hum` · `hpa` · `hot` · `vbat` mV · `bpct` % · `blow` battery-low · `up` s · `awake` s until sleep (`null` driving / disabled) · `nodes` · `link` (heard anything in 3 min) · `radio` (0 OK, else `radio.begin()` error) · `rssi` last rx · `rx` `dup` `bad` `tx` `lbt` counters · `bcn_n` · `bcn_in` s to next beacon (`null` = off) |
+| `nodes` | on subscribe, and whenever the table changes | `n` — the count of `node` objects that follow. **The phone replaces its table only after it has received all `n`**, so a partial update never shows as a shrunken list |
+| `node` | ×`n` after `nodes` | `id` · `name` (from HB, `""` if none) · `last` (last frame type: `HB` `PING` `PONG` `TEXT` or an L1 type) · `it` (last **status** L1 type: `RB` `RS` `CAR` `FS` `CS`, or `""`) · `info` (that L1's args, verbatim, tab-separated, ≤ 64 B) · `rssi` `snr` (last **direct** frame; `null` if only ever relayed) · `prssi` (what *they* heard *us* at, from their HB) · `hops` (`0` direct, `1`, `2`, `-1` unknown) · `age` s since last frame · `frames` |
+| `msg` | a chat message, live or replayed | `dir` (`rx`/`tx`) · `text` · for `rx`: `from` `rssi` `snr` `hops` `ttl` `partial` (§5 v1.19 idle-expired) · `age` |
+| `al` | a disaster alert `!AL` | `from` `rssi` `snr` `hops` `ttl` · `args` — the `!AL` line **after** `!AL\t`, verbatim; the phone parses the 8 fields (text last, §5) · `age` |
+| `txdone` | the L2 queue drained | — (one per `MSG` the node accepted) |
+| `bcn` | a `!CAR` beacon went out | `line` — the beacon verbatim · `n` cumulative count |
+| `pong` | the node answered an addressed `PING` | `seq` · `n` cumulative count. Also means it is now awake for 30 min |
+| `err` | a rejected command | `s` |
+
+Unknown `t` MUST be ignored — the registry grows the same way `!TYPE` does.
+
+### 3.3 Phone → device commands
+
+| command | effect |
+|---|---|
+| `GET` | re-send everything (§3.4). **Not needed after subscribing** — the subscribe already triggers it; a `GET` there replays history twice |
+| `MSG <text>` | send `<text>` as one L2 message, ≤ 480 B after UTF-8-safe truncation, newlines flattened to spaces. The node prefixes `[<name>] ` and frames/chunks/paces exactly as the T-Deck does (§2.4). Echoed back at once as `msg dir=tx age=0`; `txdone` follows when it has left the radio |
+| `ID <name>` | set the display id (NVS-persisted, ≤ 24 B, `[ ] \|` and control chars stripped). Answered with a fresh `hello` |
+| `BCN` | send a `!CAR` beacon now (§8a one-off, 60 s cap) |
+
+The node, not the phone, decides what the text turns into on the air. There is no
+command that emits an arbitrary line and there must not be one.
+
+### 3.4 Replay on subscribe
+
+Enabling notifications on TX is the handshake. The node then sends, in order:
+`hello` · `st` · `nodes` + `node`×n · the **chat/alert history** — up to 16
+`msg`/`al` objects kept in RAM while no phone was attached, each with its real
+`age` · the last `bcn` if any. History does not survive a reboot or a deep sleep
+(but a wake signal keeps it for the 30 min that follow).
+
+A client that persists its own history MUST dedup replayed `msg`/`al` against what
+it already holds (same `from`, same `text`, time within clock error) and MUST NOT
+re-notify the user for them — they are old news arriving late.
+
+### 3.5 Trust boundary
+
+Open by default (`VEH_BLE_PASSKEY 0`): anyone near a parked car can connect and
+chat under its name. With a passkey configured the node requires **bonded,
+MITM-protected writes** (`WRITE_ENC | WRITE_AUTHEN`, display-only I/O), while
+notifications stay open — the status and the received chat are plaintext on the
+air regardless. Recommended once the first connection is confirmed.
+
+## 4. App-side rules (both profiles)
+
+An app that implements both profiles maps them onto one model:
+
+| model field | Profile A source | Profile B source |
+|---|---|---|
+| node table | parsed from every valid envelope (HB → name/`prssi`; status L1 → `it`/`info`) | `nodes`/`node` objects, as given |
+| chat | L2 reassembly on the phone | `msg` objects |
+| alerts | `!AL` lines parsed on the phone | `al.args` parsed on the phone (same parser) |
+| signal | Status string, gateway-wide | per node and per message |
+| node status | Status string | `hello` + `st` |
+
+And these rules, all **MUST**, because they are where the two web clients and the
+first app each got something wrong once:
+
+- **A node's liveness is "any frame", not "HB".** `HB` is 60 s (PROTOCOL.md §5)
+  and ttl 1, so a node two hops away is heard only through its relayed traffic.
+  "Silent for N minutes" is computed from the last frame of any class; the
+  recommended N is **5** (five missed heartbeats). Replayed `node.age` and
+  `msg.age` already older than N must file as *already silent* — no "lost" and no
+  "came back" notification for a row that was stale when the phone learnt of it.
+- **Silence while the BLE link is down says nothing about the nodes.** Suspend
+  the liveness judgement while no gateway is connected; the link-lost event has
+  already been reported. Resume when a link is back.
+- **A relay that is missing from the table is a relay that works** (§1). Do not
+  render an empty `RAA`/`RBB` row as a fault; `ttl < 3` on anything is the proof
+  one is alive.
+- **Drills stay quiet.** `!AL` with `mtype = T` is rendered distinctly and must not
+  fire a time-sensitive / critical notification (§5 v1.9). An unknown `mtype` is
+  treated as `A`.
+- **The app never originates a `!` line, an `R|` line or a frame marker**, on
+  either profile. Profile A refuses them; Profile B has no command that could
+  carry them. An app that wants a new capability asks for a new node-side verb.
+- **Background.** The point of a native app over a browser is that it keeps the
+  link when the screen is off. iOS: `bluetooth-central` background mode plus
+  CoreBluetooth state restoration — a pending connect to a remembered peripheral
+  survives suspension and completes when the node comes back in range, and a
+  notify on a subscribed characteristic wakes the app. Android: a foreground
+  service of type `connectedDevice` for as long as any node is wanted. Both: a
+  remembered node is reconnected without a chooser, forever, until the user says
+  otherwise — the car comes back to the car park at 2 a.m. and the dashboard is
+  attached by 2:01.
+
+## 5. Versioning and change control
+
+This document carries its own version (**BLE v1.0**) and changes **independently of
+PROTOCOL.md** — a new JSON field or a new Control verb is not a mesh change and
+must not bump the mesh version. The same compatibility discipline applies within
+it: add fields at the end / as new keys, never reinterpret an existing one;
+unknown keys, unknown `t`, unknown Control verbs are ignored.
+
+| change | edit | then |
+|---|---|---|
+| Profile A characteristics, Status keys, Control verbs, TX policy | `t-deck-os/src/main.cpp` (`gw_*`) | reflash the T-Deck; update §2 here |
+| Profile B JSON objects or commands | `pager-lora-seeeed/pager-vehicle/pager-vehicle.ino` (`send_*`, `handle_command`) | reflash the pager; update §3 here |
+| what an app must do with either | this document §4 | the apps (`console.html`, `index.html`, `v-mesh-coordinator`) |
+
+### Changelog
+
+- **BLE v1.0 · 2026-10-06** — First written down. Profile A (T-Deck gateway: verbatim
+  envelope passthrough, forced passkey bond, `READ_AUTHEN` Status as the bonding
+  trigger, `T<epoch>` clock, note meta + blob) and Profile B (vehicle pager NUS JSON:
+  `hello`/`st`/`nodes`/`node`/`msg`/`al`/`txdone`/`bcn`/`pong`/`err`, `GET`/`MSG`/`ID`/`BCN`,
+  16-entry replay with `age`) as shipped by `t-deck-os` and `pager-lora-seeeed` on
+  this date. §4 records the app-side rules the first native client needed: liveness
+  from any frame, stale replays never notify, no judgement while the link is down.
+
+## 6. Not in v1.0
+
+- **Phone-side voice decode** (Profile A note blobs → libcodec2) and **phone PTT**
+  (phone mic → Codec2 → Control → node transmits 0xC2) — `BLE_GATEWAY.md` §5 v2/v3.
+- **Per-phone identity.** Both profiles speak as the node. A phone that should be
+  its own mesh participant needs the sub-addressing the mesh does not have yet.
+- **Machine-readable Status on Profile A.** `key=value` is deliberate for now; if a
+  binary record arrives it will be a new characteristic, not a change to `…0004`.
+- **Profile B on the T-Deck / Profile A on the pager.** Each node has one link
+  shape; an app supports both. Converging them is a question for when a third node
+  grows a BLE link.
