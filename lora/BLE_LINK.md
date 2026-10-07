@@ -1,4 +1,4 @@
-# BLE link — phone ↔ LoRa node  (v1.0, live)
+# BLE link — phone ↔ LoRa node  (v1.1, live)
 
 > **Status: current-state spec, describes what the firmware does today (2026-10-06).**
 > The mesh protocol is [`PROTOCOL.md`](PROTOCOL.md) and **this document changes none
@@ -218,7 +218,7 @@ a client MUST use `now − age` as the event time, never the receive time.
 
 | `t` | when | fields |
 |---|---|---|
-| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) |
+| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent) or `air` (the XIAO nRF54L15 combo node). A client that knows no other value falls back to `vehicle` |
 | `st` | on subscribe, then every **5 s** | `parked` · `sensor` (`SHT3x`/`BME280`/`BMP3xx`/`none`) · `temp` · `hum` · `hpa` · `hot` · `vbat` mV · `bpct` % · `blow` battery-low · `up` s · `awake` s until sleep (`null` driving / disabled) · `nodes` · `link` (heard anything in 3 min) · `radio` (0 OK, else `radio.begin()` error) · `rssi` last rx · `rx` `dup` `bad` `tx` `lbt` counters · `bcn_n` · `bcn_in` s to next beacon (`null` = off) |
 | `nodes` | on subscribe, and whenever the table changes | `n` — the count of `node` objects that follow. **The phone replaces its table only after it has received all `n`**, so a partial update never shows as a shrunken list |
 | `node` | ×`n` after `nodes` | `id` · `name` (from HB, `""` if none) · `last` (last frame type: `HB` `PING` `PONG` `TEXT` or an L1 type) · `it` (last **status** L1 type: `RB` `RS` `CAR` `FS` `CS`, or `""`) · `info` (that L1's args, verbatim, tab-separated, ≤ 64 B) · `rssi` `snr` (last **direct** frame; `null` if only ever relayed) · `prssi` (what *they* heard *us* at, from their HB) · `hops` (`0` direct, `1`, `2`, `-1` unknown) · `age` s since last frame · `frames` |
@@ -230,6 +230,19 @@ a client MUST use `now − age` as the event time, never the receive time.
 | `err` | a rejected command | `s` |
 
 Unknown `t` MUST be ignored — the registry grows the same way `!TYPE` does.
+
+**Profile B is not one node (BLE v1.1).** The XIAO nRF54L15 combo node
+(`BLE_6_lora_combo-seeeed`: LoRa + Channel Sounding + BLE Mesh + gas sensor) speaks
+the same profile under the same `PAGER-<id>` name and adds, all as new keys /
+new `t` / new verbs per §5: `hello.kind = "air"`, `hello.board` `gas` `co_warn`
+`cs` `mesh`; `st.gas` `gst` `gmv` `gwarm` `gratio` `gco` `galarm` `cs` `cslink`
+`cspeer` `csd` `mesh` `phone_mtu`; `msg.cut` (body truncated to 640 B); `t:"cs"`
+(`peer` `ifft` `ps` `rtt`, one finished ranging visit); `t:"mesh"` (`dir` `from`
+`text`, a BLE-mesh chat line); commands `CAL` (re-zero the gas sensor) and
+`MMSG <text>` (chat over BLE mesh, ≤ 87 B); `BCN` there means "send `!AIR` now".
+The vehicle keys it cannot fill are `null` / `false`, never omitted. Its README is
+the field-level reference; this document only fixes the discriminator so a
+multi-node client picks the right dashboard without heuristics.
 
 ### 3.3 Phone → device commands
 
@@ -322,6 +335,11 @@ unknown keys, unknown `t`, unknown Control verbs are ignored.
 
 ### Changelog
 
+- **BLE v1.1 · 2026-10-07** — `hello.kind` discriminator (`vehicle` | `air`, absent =
+  `vehicle`), and the XIAO nRF54L15 combo node registered as a second Profile B
+  speaker with its additive keys, events and verbs listed by name. Driven by the
+  native client, which otherwise had to guess the node class from which vehicle
+  keys were `null`. Minor: nothing on either existing node changes.
 - **BLE v1.0 · 2026-10-06** — First written down. Profile A (T-Deck gateway: verbatim
   envelope passthrough, forced passkey bond, `READ_AUTHEN` Status as the bonding
   trigger, `T<epoch>` clock, note meta + blob) and Profile B (vehicle pager NUS JSON:
