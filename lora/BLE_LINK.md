@@ -1,4 +1,4 @@
-# BLE link — phone ↔ LoRa node  (v1.1, live)
+# BLE link — phone ↔ LoRa node  (v1.2, live)
 
 > **Status: current-state spec, describes what the firmware does today (2026-10-06).**
 > The mesh protocol is [`PROTOCOL.md`](PROTOCOL.md) and **this document changes none
@@ -228,6 +228,7 @@ a client MUST use `now − age` as the event time, never the receive time.
 | `bcn` | a `!CAR` beacon went out | `line` — the beacon verbatim · `n` cumulative count |
 | `pong` | the node answered an addressed `PING` | `seq` · `n` cumulative count. Also means it is now awake for 30 min |
 | `err` | a rejected command | `s` |
+| `cfg` | (BLE v1.2) reply to `NODEID` | `node_id` · `applied` (`now` \| `reboot`) |
 
 Unknown `t` MUST be ignored — the registry grows the same way `!TYPE` does.
 
@@ -236,7 +237,8 @@ Unknown `t` MUST be ignored — the registry grows the same way `!TYPE` does.
 the same profile under the same `PAGER-<id>` name and adds, all as new keys /
 new `t` / new verbs per §5: `hello.kind = "air"`, `hello.board` `gas` `co_warn`
 `cs` `mesh`; `st.gas` `gst` `gmv` `gwarm` `gratio` `gco` `galarm` `cs` `cslink`
-`cspeer` `csd` `mesh` `phone_mtu`; `msg.cut` (body truncated to 640 B); `t:"cs"`
+`cspeer` `csd` `mesh` `phone_mtu` `pos` (`{lat, lon, acc, age}` or `null`, BLE v1.2);
+`msg.cut` (body truncated to 640 B); `t:"cs"`
 (`peer` `ifft` `ps` `rtt`, one finished ranging visit); `t:"mesh"` (`dir` `from`
 `text`, a BLE-mesh chat line); commands `CAL` (re-zero the gas sensor) and
 `MMSG <text>` (chat over BLE mesh, ≤ 87 B); `BCN` there means "send `!AIR` now".
@@ -252,6 +254,8 @@ multi-node client picks the right dashboard without heuristics.
 | `MSG <text>` | send `<text>` as one L2 message, ≤ 480 B after UTF-8-safe truncation, newlines flattened to spaces. The node prefixes `[<name>] ` and frames/chunks/paces exactly as the T-Deck does (§2.4). Echoed back at once as `msg dir=tx age=0`; `txdone` follows when it has left the radio |
 | `ID <name>` | set the display id (NVS-persisted, ≤ 24 B, `[ ] \|` and control chars stripped). Answered with a fresh `hello` |
 | `BCN` | send a `!CAR` beacon now (§8a one-off, 60 s cap) |
+| `POS <lat> <lon> [acc_m] [1]` | (BLE v1.2) hand the node the phone's fix — the node is where the phone is — for its `!POS` beacon (PROTOCOL.md §5 v1.24). 5-decimal degrees, accuracy in metres; a trailing `1` asks for one `!POS` now (distress preset). The node answers nothing; `st.pos` shows what it holds |
+| `NODEID <id>` | (BLE v1.2) set the routing id, persisted (`[A-Z][0-9A-F]{2}`). Answered with `t:"cfg"` saying whether it applied now or needs a reboot. The one setting a factory node must be able to take from the phone — a fleet of personal nodes cannot be a fleet of per-board firmware builds |
 
 The node, not the phone, decides what the text turns into on the air. There is no
 command that emits an arbitrary line and there must not be one.
@@ -335,6 +339,11 @@ unknown keys, unknown `t`, unknown Control verbs are ignored.
 
 ### Changelog
 
+- **BLE v1.2 · 2026-10-07** — `POS` and `NODEID` verbs, `st.pos`, `t:"cfg"`, for the
+  personal-node case: the phone is the node's position source (`!POS`, PROTOCOL.md
+  v1.24) and the node's routing id is set from the phone instead of at build time.
+  Combo node implements both; the vehicle pager does not yet (its id is a compile
+  constant) and answers `err` as the profile requires.
 - **BLE v1.1 · 2026-10-07** — `hello.kind` discriminator (`vehicle` | `air`, absent =
   `vehicle`), and the XIAO nRF54L15 combo node registered as a second Profile B
   speaker with its additive keys, events and verbs listed by name. Driven by the

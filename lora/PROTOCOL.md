@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.23** — _2026-09-23 (§5 vehicle plane `!CAR`: a car-mounted
+**Protocol version: v1.24** — _2026-10-07 (§5 position plane `!POS`: an endpoint
+reports where it is, from the phone attached to it or its own GPS, so a person
+carrying a node can be located by the rest of the mesh)._
+
+**v1.23** — _2026-09-23 (§5 vehicle plane `!CAR`: a car-mounted
 node's parked status beacon; §10 an addressed `PING` is also the wake signal for
 a node that deep-sleeps between beacons)._
 
@@ -346,6 +350,8 @@ doesn't know a new system type simply never shows it.
 !RS\t<id>\t<up_s>\t<heard>\t<fwd>\t<drop>  ← relay status (v1.17, OPTIONAL — see below)
 !CAR\t<id>\t<st>\t<t_c>\t<rh>\t<hpa>\t<vbat_mv>\t<up_s>\t<nbr>
                                           ← vehicle status beacon (v1.23, live — see below)
+!POS\t<id>\t<lat>\t<lon>\t<acc_m>\t<src>\t<age_s>\t<floor>
+                                          ← position report (v1.24 — see below)
 !SR\t…                                    ← reserved: situation report uplink
                                             (small nodes → edge router, slotted; v1.9)
 !BL\t<have_rev>                            ← book catalog request  (v1.10, live — see below)
@@ -888,6 +894,60 @@ type is needed for this and none is added.
 prominently — a LiPo in a parked car in summer is a real fire risk, and the flag is
 the only warning anyone gets. The frame is unauthenticated (DOCTRINE D5) and is
 read-only telemetry: it triggers no action anywhere.
+
+### Position plane — `!POS`  (v1.24)
+
+Every other plane tells the mesh what a node *measures*; none tells it where the
+node *is*. `!RB` carries a router's coordinates, but a router is furniture. The
+nodes that move are the ones people carry — a mask-mounted personal node, a
+vehicle node — and in the situation this protocol exists for, "where is P21"
+is the question that matters most and had no frame.
+
+```
+!POS\t<id>\t<lat>\t<lon>\t<acc_m>\t<src>\t<age_s>\t<floor>
+```
+
+| field | meaning |
+|-------|---------|
+| `id` | the reporting node's 3-char routing id, same as the envelope `src` (the `!CAR`/`!FS` convention) |
+| `lat` `lon` | WGS-84 decimal degrees, **5 decimals** (~1 m); `-` = no fix |
+| `acc_m` | horizontal accuracy in metres, integer; `-` = unknown |
+| `src` | where the fix came from: `P` = the phone attached over BLE (BLE_LINK.md Profile B `POS` verb), `G` = the node's own GNSS, `M` = entered by hand, `-` = none |
+| `age_s` | seconds since the fix was taken at the time of transmission. A node that keeps beaconing a stale fix says so here instead of pretending |
+| `floor` | **last field**: floor token as in `!RB` (`3`, `B1`), `-` unknown. A seed for indoor navigation, where `lat`/`lon` alone are useless |
+
+Worst case ≈ 44 B. New fields go on the **end** only; a receiver reads the first
+eight and ignores the rest.
+
+**Rules, all MUST:**
+
+- **L1, beacon-class under §8a.** Periodic and unsolicited: it yields to stream
+  announces and never defers more than one of its own periods.
+- **ttl = `RELAY_TTL_MESH` (3).** The point is to be found from across the
+  building, so it is relayed and §10's hop arithmetic is valid for it.
+- **Cadence is movement-driven.** Stationary: 300 s + 0–10 s jitter. After the
+  fix has moved ≥ 25 m from the last one sent: within 60 s, but never under
+  30 s between two `!POS` from one node. A node with no fix sends nothing.
+- **One on demand.** A sender MAY emit one extra `!POS` on a user action (a
+  distress preset, "share my location"), capped at 60 s under §8a as `!CAR`'s
+  one-offs are. There is no request frame: positions are pushed, never pulled.
+- **A relayed `!POS` is still the origin's position.** The envelope keeps the
+  origin's `src` (§4), so hops do not move the dot; they only widen the error
+  bar a receiver may want to show.
+
+**Receivers.** Never in chat. Update the node's position in the discovery table
+and on any map, replacing an inferred position (such as "where I was when I
+first heard it") with the reported one. Show `age_s` + time since receipt as
+the position's age. The frame is unauthenticated (DOCTRINE D5) and, like `!CAR`,
+read-only telemetry: nothing acts on it automatically.
+
+**Privacy.** This frame puts a person's position on an open, unauthenticated
+channel. It exists because in a disaster that is the point; outside one, the
+node SHOULD make it a switch the person controls, and the reference phone
+client does exactly that (position sharing per node, off by default).
+
+Reference implementation: `BLE_6_lora_combo-seeeed` (the nRF54L15 node takes the
+fix from the phone over BLE and beacons it); consumer: `v-mesh-coordinator`.
 
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
@@ -1500,6 +1560,14 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.24 · 2026-10-07** — **Position plane `!POS`** (§5). An endpoint reports
+  its own position — from the phone attached to it, its GNSS, or a hand entry —
+  with accuracy, fix age and a floor token, at ttl 3, 300 s when still and
+  within 60 s after moving 25 m, plus one on demand. Motivated by the mask-
+  mounted personal node: every plane said what a node measures and none said
+  where the person carrying it is. Minor: unknown `!` types drop silently.
+  Implementation: `BLE_6_lora_combo-seeeed` (sender), `v-mesh-coordinator`
+  (phone fix source and map consumer).
 - **v1.23 · 2026-09-23** — **Vehicle plane `!CAR`** (§5) and **addressed `PING`
   as wake signal** (§10). A car-mounted endpoint (`P01`) beacons cabin
   temperature/humidity/pressure, battery mV, uptime and neighbour count with
