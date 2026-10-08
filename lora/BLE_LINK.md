@@ -45,7 +45,23 @@ prefix; a scan filtered on both UUIDs finds every node that has a link.
 | profile | service UUID | advertised name | interval |
 |---|---|---|---|
 | A · Gateway | `7e4c0001-0000-4c6f-5261-54446b4f5300` (tail is ASCII "LoRa TDkOS") | `T-Deck OS` | stack default |
-| B · Dashboard | `6e400001-b5a3-f393-e0a9-e50e24dcca9e` (Nordic UART Service) | `PAGER-<id>` (e.g. `PAGER-P01`) | 152.5 ms driving · 546.25 ms parked |
+| B · Dashboard | `6e400001-b5a3-f393-e0a9-e50e24dcca9e` (Nordic UART Service) | `PAGER-<id>` (e.g. `PAGER-P01`, `PAGER-P10`, `PAGER-P50`) — **every** Profile B node, whatever its class | 152.5 ms driving · 546.25 ms parked (vehicle); 152.5 ms (mask nodes) |
+
+**Names (BLE v1.3).** The advertised local name is `PAGER-<routing id>` on every
+Profile B node, and that is the name a client shows and stores. The GAP Device
+Name characteristic (0x2A00) is whatever the firmware's `CONFIG_BT_DEVICE_NAME`
+says (`ME25LS02 CS`, `MASK`, `XIAO54`…) and **iOS prefers it over the advertised
+name once it has cached it** — a client that displays `CBPeripheral.name` shows
+the wrong thing after the first connection. Clients MUST prefer the advertised
+local name, and SHOULD pin the stored name to `PAGER-<hello.id>` once `hello`
+arrives. Firmware MAY set the GAP name to the same string (`bt_set_name`), which
+removes the trap for third-party scanners too.
+
+**Classes.** `hello.kind` is the class (§3.2); the id ranges in PROTOCOL.md §3
+are the fallback for firmware without it: `P01`–`P09` ⇒ `vehicle`, any other
+`P` id ⇒ a mask node (`anchor` / `air`). A client MUST NOT draw the vehicle
+(parked / driving / battery) cards for a mask node, and the only thing it needs
+`anchor` vs `air` for is which optional cards exist (gas on `air`).
 
 Both request **MTU 247**; iOS grants 185, so a payload of ≤ 182 B is the practical
 unit and both nodes size their notifications to `MTU − 3`.
@@ -345,7 +361,10 @@ unknown keys, unknown `t`, unknown Control verbs are ignored.
 
 ### Changelog
 
-- **BLE v1.3 · 2026-10-08** — `TIME` (phone clock → node, for `!TM` v1.25), `CSCAL`
+- **BLE v1.3 · 2026-10-08** — Names and classes stated: `PAGER-<id>` on every
+  Profile B node, advertised name over GAP name (iOS caches the latter), class
+  from `hello.kind` with the PROTOCOL §3 id ranges as the kind-less fallback.
+  `TIME` (phone clock → node, for `!TM` v1.25), `CSCAL`
   distance calibration with `hello.cs_cal_cm` / `t:"cs".raw` / `t:"cfg"` fields,
   `kind = "anchor"` for the ME25LS02 anchors (which gain Profile B in
   `BLE_6_lora_combo`), `EVAC` / `TAG` verbs, `st.time`. All additive.

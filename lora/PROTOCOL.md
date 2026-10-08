@@ -230,6 +230,44 @@ continuous operation on the experiment profile.
   (e.g. the pager shows `맛밤`; the T-Deck uses its `NODE_ID`). Set at runtime.
   It is **cosmetic** — routing and dedup use the 3-char routing id only.
 
+### Id allocation and node classes  (v1.25)
+
+The role letter says what the node *is* on the mesh; within `P` the hex byte
+has grown an allocation that clients lean on, so it is written down. A node's
+class decides which UI a phone draws for it (BLE_LINK.md `hello.kind`) and
+which status plane it speaks (`!CAR` vs `!AIR`/`!CS`/`!POS`), never how it is
+routed — routing and dedup stay positional on the 3 chars.
+
+| ids | class | hardware | status plane | notes |
+|-----|-------|----------|--------------|-------|
+| `T00`–`TFF` | T-Deck endpoint | LilyGO T-Deck (ESP32-S3) | — (chat, Range, news/books; BLE Profile A gateway) | `TFF` is the one in service |
+| `P00` | keyboard pager | XIAO ESP32S3 + Wio-SX1262, BLE HID | — | legacy `P00` of the DX-LR02 era keeps the id |
+| **`P01`–`P09`** | **vehicle pager** | XIAO ESP32S3 + Wio-SX1262 in a car | `!CAR` | the only class with a parked/driving state; BLE `kind = vehicle` |
+| **`P0A`–`P4F`** | **mask node** | nRF54L15 boards: ME25LS02 (`P10`–`P17`), XIAO nRF54L15 (`P20`–`P23`) | `!CS` (Channel Sounding), `!POS`, `!TM`, `!AIR` where a gas sensor is fitted | one person, one node; CS dual role; BLE `kind = anchor` (ME25LS02) / `air` (XIAO) — both mask nodes |
+| **`P50`–`P5F`** | mask node, bench | XIAO nRF54L15 + gas sensor | as above | `P50` is the development board |
+| `P10`, `P11` | *also* edge-router anchors | ME25LS02 on the RPi / in the office | | `P10` is the §1 edge router's radio **and** a mask-class node: the class is the hardware, the role on the mesh is what runs on it |
+| `E00`–`EFF` | edge router | RPi + modem | `!RB`, news/books/alerts | |
+| `F00`–`FFF` | fan controller | XIAO ESP32S3 + Wio-SX1262 | `!FS` | |
+| `R00`–`RFF` | relay | Heltec WSV3 | (`!RS`, opt-in) | originates nothing else (§1) |
+
+**Rules.**
+
+- **A class is advertised, not inferred, whenever it can be**: a BLE client
+  reads `hello.kind`; a mesh observer reads the status plane the node speaks
+  (`!CAR` ⇒ vehicle, `!CS`/`!AIR`/`!POS` ⇒ mask node). The id ranges are the
+  fallback for firmware that predates `kind` — the native client treats a
+  kind-less `P01`–`P09` as a vehicle and any other kind-less `P` node as a mask
+  node — and the fallback is what makes assigning a new board the wrong range a
+  visible mistake rather than a silent one.
+- **`P` is not "pager" any more; it is "personal / portable".** The letter
+  stayed because the envelope grammar (§4) and three codebases parse it, and
+  because changing a role letter is a flag day for nothing.
+- **A reflashed board keeps its id** (`NODEID` over BLE_LINK v1.2 or
+  `pager cfg node-id`), so an id is a thing in the building, not a thing on an
+  SD card.
+- New classes take a fresh range inside `P` and a row here, in the same commit
+  as their first status frame.
+
 ---
 
 ## 4. Wire envelope  (`src/relay.h`)
@@ -1627,7 +1665,12 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
-- **v1.25 · 2026-10-08** — **Time plane `!TM`** (§5). A node with a set clock
+- **v1.25 · 2026-10-08** — **§3 id allocation and node classes**: `P01`–`P09`
+  vehicle pagers, `P0A`–`P4F` and `P50`–`P5F` mask nodes (every nRF54L15
+  board), the letter `P` read as "personal", classes advertised by
+  `hello.kind` / the status plane and only inferred from the id as a fallback.
+  Written down because the phone client had to guess which card to draw and
+  guessed wrong for `P10`/`P11` on firmware without `kind`. Also **Time plane `!TM`** (§5). A node with a set clock
   (GNSS, NTP, the phone over BLE) reports Unix time, its source, the age of the
   sync and its local offset at ttl 3 every 600 s; receivers adopt by source
   quality (`G` > `N` > `P` > `R`), re-report as `R`, and use it only to stamp
