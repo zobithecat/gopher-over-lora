@@ -1,6 +1,8 @@
 # BLE link — phone ↔ LoRa node  (v1.3, live)
 
-> **Status: current-state spec, describes what the firmware does today (2026-10-06).**
+> **Status: current-state spec, describes what the firmware does today (2026-10-08;
+> the BLE v1.3 anchor profile — `kind = "anchor"`, `CSCAL`, `EVAC`/`TAG` — is
+> specified ahead of its firmware PR in `BLE_6_lora_combo`).**
 > The mesh protocol is [`PROTOCOL.md`](PROTOCOL.md) and **this document changes none
 > of it** — not one byte on the air. It specifies the *other* hop: how a phone app
 > attaches to a mesh node over Bluetooth LE, what crosses that link in each
@@ -258,7 +260,7 @@ multi-node client picks the right dashboard without heuristics.
 | `POS <lat> <lon> [acc_m] [1]` | (BLE v1.2) hand the node the phone's fix — the node is where the phone is — for its `!POS` beacon (PROTOCOL.md §5 v1.24). 5-decimal degrees, accuracy in metres; a trailing `1` asks for one `!POS` now (distress preset). The node answers nothing; `st.pos` shows what it holds |
 | `TIME <epoch_s>` | (BLE v1.3) hand the node the phone's wall clock, Unix seconds — the same thing Profile A's `T<epoch>` does. The node keeps `epoch − uptime`, reports it in `st.time` and beacons it on the mesh as `!TM` (PROTOCOL.md §5 v1.25, `src = P`). Send once after `hello` and whenever the phone's clock jumps; the node answers nothing |
 | `CSCAL <true_m>` · `CSCAL clear` | (BLE v1.3) Channel Sounding distance calibration. With the two nodes at a known distance and ≥ 2 finished visits in the last 120 s to the same peer, the **measuring** node stores `median(raw ifft) − true_m` in centimetres and subtracts it from every ifft / phase-slope estimate from then on (rtt untouched). Reply `t:"cfg"` with `cs_cal_cm` `samples` `peer`; `hello.cs_cal_cm` carries the stored value; `t:"cs"` gains `raw`. A reflector answers `err` — calibrate the initiator |
-| `EVAC <id>` · `EVAC off` · `TAG on\|off` | (BLE v1.3, anchors) the shell's evac target and tag mode, so a phone can do what `SYS EVAC` does over LoRa for one node |
+| `EVAC <id>` · `EVAC off` · `TAG on\|off` | (BLE v1.3, anchors) the anchor shell's evac target and tag mode — the anchor firmware's `SYS EVAC` command, which is **not yet a registered PROTOCOL.md §5 type**; register it there before relying on it over LoRa |
 | `NODEID <id>` | (BLE v1.2) set the routing id, persisted (`[A-Z][0-9A-F]{2}`). Answered with `t:"cfg"` saying whether it applied now or needs a reboot. The one setting a factory node must be able to take from the phone — a fleet of personal nodes cannot be a fleet of per-board firmware builds |
 
 The node, not the phone, decides what the text turns into on the air. There is no

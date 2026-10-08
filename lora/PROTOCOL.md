@@ -915,11 +915,11 @@ is the question that matters most and had no frame.
 | field | meaning |
 |-------|---------|
 | `id` | the reporting node's 3-char routing id, same as the envelope `src` (the `!CAR`/`!FS` convention) |
-| `lat` `lon` | WGS-84 decimal degrees, **5 decimals** (~1 m); `-` = no fix |
+| `lat` `lon` | WGS-84 decimal degrees, **5 decimals** (~1 m); `-` = no fix — a receiver MUST accept it, but a sender has no reason to emit it (no fix → no frame, cadence rule below) |
 | `acc_m` | horizontal accuracy in metres, integer; `-` = unknown |
 | `src` | where the fix came from: `P` = the phone attached over BLE (BLE_LINK.md Profile B `POS` verb), `G` = the node's own GNSS, `M` = entered by hand, `-` = none |
 | `age_s` | seconds since the fix was taken at the time of transmission. A node that keeps beaconing a stale fix says so here instead of pretending |
-| `floor` | **last field**: floor token as in `!RB` (`3`, `B1`), `-` unknown. A seed for indoor navigation, where `lat`/`lon` alone are useless |
+| `floor` | floor token as in `!RB` (`3`, `B1`), `-` unknown — a token with **no tabs**, unlike a `title`/`text` last field, which is what lets later versions append fields after it. A seed for indoor navigation, where `lat`/`lon` alone are useless |
 
 Worst case ≈ 44 B. New fields go on the **end** only; a receiver reads the first
 eight and ignores the rest.
@@ -939,6 +939,15 @@ eight and ignores the rest.
 - **A relayed `!POS` is still the origin's position.** The envelope keeps the
   origin's `src` (§4), so hops do not move the dot; they only widen the error
   bar a receiver may want to show.
+
+**Budget, stated honestly.** A full `!POS` with envelope is ≈ 63 B ≈ 0.43 s at
+SF9; at ttl 3 every 300 s that is **0.4 % of the channel per stationary node** —
+20 personal nodes ≈ 8 %, 100 ≈ 42 %. This plane is sized for **tens** of
+self-reporting nodes, not the D3 mask fleet: hundreds of carried nodes need an
+infrastructure-derived position (the proposed floor-master summary, PR #23) or a
+longer still period, and a sender that hears more than ~30 distinct `!POS`
+origins SHOULD double its stationary period. Movement bursts are bounded by the
+30 s floor.
 
 **Receivers.** Never in chat. Update the node's position in the discovery table
 and on any map, replacing an inferred position (such as "where I was when I
@@ -970,10 +979,10 @@ this frame is how a node that *has* the time hands it to the ones that do not.
 | field | meaning |
 |-------|---------|
 | `id` | the reporting node's routing id, same as the envelope `src` |
-| `epoch_s` | Unix time in seconds, **as the node's clock read when it queued the frame**. A receiver adds nothing: at second resolution the ToA and up to two relay hops (< 2 s) are below the error a non-disciplined clock has anyway |
+| `epoch_s` | Unix time in seconds, **as the node's clock reads when it hands the frame to the radio** — after any §8a deferral, which can hold a beacon for up to one period, so a value stamped at queue time could be 600 s stale. A receiver adds nothing: at second resolution the ToA and up to two relay hops (< 2 s) are below the error a non-disciplined clock has anyway |
 | `src` | where the clock came from: `G` GNSS · `N` NTP · `P` the phone over BLE (BLE_LINK.md `TIME` verb) · `R` relayed — adopted from another node's `!TM` · `-` free-running / unknown |
 | `age_s` | seconds since that clock was last set from its source. A node that was synced once at boot and has drifted for a day says so |
-| `tz` | **last field**: the sender's local offset as `+0900` / `-0500`, or `-` if it only knows UTC. Cosmetic — receivers keep time in UTC and use this to render the *sender's* local time |
+| `tz` | the sender's local offset (a token, no tabs — later fields may follow it) as `+0900` / `-0500`, or `-` if it only knows UTC. Cosmetic — receivers keep time in UTC and use this to render the *sender's* local time |
 
 Worst case ≈ 32 B. New fields go on the **end** only.
 
@@ -988,14 +997,17 @@ Worst case ≈ 32 B. New fields go on the **end** only.
   a second's resolution does not need more, and this is airtime every node
   spends.
 - **Receivers adopt by quality, never by recency.** `G` > `N` > `P` > `R`; equal
-  quality adopts only if `age_s` is smaller than the receiver's own age. A node
-  that adopts re-reports as `src = R` with `age_s` counted from the adoption,
-  so a clock can hop at most as far as its quality letter lets it be preferred
-  — `R` loses to any direct source, which keeps a stale relayed clock from
-  circulating forever.
+  quality adopts only if the offered `age_s` is smaller than the receiver's own.
+  A node that adopts re-reports as `src = R` with **`age_s` inherited**: the
+  adopted frame's `age_s` plus the seconds since adoption, never reset to 0. The
+  inheritance is load-bearing. With age counted from the adoption, two `R` nodes
+  adopt each other in turn — each adoption is a fresh age 0 that beats the
+  other's — and a clock circulates forever with its true staleness erased. With
+  inherited age a copy is always older than its source, so an `R` never adopts a
+  clock that descends from its own; and `R` loses to any direct source anyway.
 - **Never in chat, never trusted for anything but stamping.** Unauthenticated
   (DOCTRINE D5): it sets log timestamps and `age_s` arithmetic, not expiries
-  that gate behaviour. `!AL`'s `exp` stays "minutes from receipt" exactly so
+  that gate behaviour. `!AL`'s `exp` stays "minutes from transmission" (§5) exactly so
   that it needs no clock.
 
 Reference: the T-Deck already accepts `T<epoch>` from the phone and writes an
