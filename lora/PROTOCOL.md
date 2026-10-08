@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.24** — _2026-10-07 (§5 position plane `!POS`: an endpoint
+**Protocol version: v1.25** — _2026-10-08 (§5 time plane `!TM`: a node that knows
+the wall-clock time says so, so nodes without a clock can stamp what they log and
+what they beacon)._
+
+**v1.24** — _2026-10-07 (§5 position plane `!POS`: an endpoint
 reports where it is, from the phone attached to it or its own GPS, so a person
 carrying a node can be located by the rest of the mesh)._
 
@@ -352,6 +356,7 @@ doesn't know a new system type simply never shows it.
                                           ← vehicle status beacon (v1.23, live — see below)
 !POS\t<id>\t<lat>\t<lon>\t<acc_m>\t<src>\t<age_s>\t<floor>
                                           ← position report (v1.24 — see below)
+!TM\t<id>\t<epoch_s>\t<src>\t<age_s>\t<tz>  ← time report (v1.25 — see below)
 !SR\t…                                    ← reserved: situation report uplink
                                             (small nodes → edge router, slotted; v1.9)
 !BL\t<have_rev>                            ← book catalog request  (v1.10, live — see below)
@@ -948,6 +953,56 @@ client does exactly that (position sharing per node, off by default).
 
 Reference implementation: `BLE_6_lora_combo-seeeed` (the nRF54L15 node takes the
 fix from the phone over BLE and beacons it); consumer: `v-mesh-coordinator`.
+
+### Time plane — `!TM`  (v1.25)
+
+Most nodes on this mesh have no clock. The T-Deck gets one from NTP or from the
+phone over BLE; the pagers and anchors count milliseconds since boot. That is
+fine until something has to be placed in time by somebody else: a `!POS` with
+`age_s`, a `!CAR` that says "I rebooted", a chat line in an SD log, a CS visit in
+the edge router's history. The envelope deliberately carries no timestamp (§4);
+this frame is how a node that *has* the time hands it to the ones that do not.
+
+```
+!TM\t<id>\t<epoch_s>\t<src>\t<age_s>\t<tz>
+```
+
+| field | meaning |
+|-------|---------|
+| `id` | the reporting node's routing id, same as the envelope `src` |
+| `epoch_s` | Unix time in seconds, **as the node's clock read when it queued the frame**. A receiver adds nothing: at second resolution the ToA and up to two relay hops (< 2 s) are below the error a non-disciplined clock has anyway |
+| `src` | where the clock came from: `G` GNSS · `N` NTP · `P` the phone over BLE (BLE_LINK.md `TIME` verb) · `R` relayed — adopted from another node's `!TM` · `-` free-running / unknown |
+| `age_s` | seconds since that clock was last set from its source. A node that was synced once at boot and has drifted for a day says so |
+| `tz` | **last field**: the sender's local offset as `+0900` / `-0500`, or `-` if it only knows UTC. Cosmetic — receivers keep time in UTC and use this to render the *sender's* local time |
+
+Worst case ≈ 32 B. New fields go on the **end** only.
+
+**Rules, all MUST:**
+
+- **L1, beacon-class under §8a, ttl = `RELAY_TTL_MESH` (3).** It exists to reach
+  the nodes that have nothing, including the ones behind a relay.
+- **Only a node with a set clock sends.** `src = -` is a valid *receive* state,
+  never a transmit one: a node that knows nothing says nothing.
+- **Cadence 600 s + 0–10 s jitter**, plus one on demand (a phone just set the
+  clock, a GNSS fix just came in), capped at 60 s under §8a. Never below 300 s:
+  a second's resolution does not need more, and this is airtime every node
+  spends.
+- **Receivers adopt by quality, never by recency.** `G` > `N` > `P` > `R`; equal
+  quality adopts only if `age_s` is smaller than the receiver's own age. A node
+  that adopts re-reports as `src = R` with `age_s` counted from the adoption,
+  so a clock can hop at most as far as its quality letter lets it be preferred
+  — `R` loses to any direct source, which keeps a stale relayed clock from
+  circulating forever.
+- **Never in chat, never trusted for anything but stamping.** Unauthenticated
+  (DOCTRINE D5): it sets log timestamps and `age_s` arithmetic, not expiries
+  that gate behaviour. `!AL`'s `exp` stays "minutes from receipt" exactly so
+  that it needs no clock.
+
+Reference: the T-Deck already accepts `T<epoch>` from the phone and writes an
+`rtc` row to its log; this frame is that row for the whole mesh.
+`BLE_6_lora_combo-seeeed` and `BLE_6_lora_combo` take the clock from the phone
+(`TIME` verb) and beacon it; `v-mesh-coordinator` sets it on connect and shows
+each node's clock and age.
 
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
@@ -1560,6 +1615,14 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.25 · 2026-10-08** — **Time plane `!TM`** (§5). A node with a set clock
+  (GNSS, NTP, the phone over BLE) reports Unix time, its source, the age of the
+  sync and its local offset at ttl 3 every 600 s; receivers adopt by source
+  quality (`G` > `N` > `P` > `R`), re-report as `R`, and use it only to stamp
+  logs and `age_s` fields — nothing that gates behaviour depends on it. Fills
+  the gap the envelope leaves on purpose: no timestamp in §4, so a pager's SD
+  log and the edge router's history could not be placed in time without a
+  cable. Minor.
 - **v1.24 · 2026-10-07** — **Position plane `!POS`** (§5). An endpoint reports
   its own position — from the phone attached to it, its GNSS, or a hand entry —
   with accuracy, fix age and a floor token, at ttl 3, 300 s when still and

@@ -1,4 +1,4 @@
-# BLE link — phone ↔ LoRa node  (v1.2, live)
+# BLE link — phone ↔ LoRa node  (v1.3, live)
 
 > **Status: current-state spec, describes what the firmware does today (2026-10-06).**
 > The mesh protocol is [`PROTOCOL.md`](PROTOCOL.md) and **this document changes none
@@ -218,7 +218,7 @@ a client MUST use `now − age` as the event time, never the receive time.
 
 | `t` | when | fields |
 |---|---|---|
-| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent) or `air` (the XIAO nRF54L15 combo node). A client that knows no other value falls back to `vehicle` |
+| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent), `air` (the XIAO nRF54L15 combo node) or `anchor` (an ME25LS02 Channel Sounding anchor / mask node, BLE v1.3). A client that knows no other value falls back to `vehicle` |
 | `st` | on subscribe, then every **5 s** | `parked` · `sensor` (`SHT3x`/`BME280`/`BMP3xx`/`none`) · `temp` · `hum` · `hpa` · `hot` · `vbat` mV · `bpct` % · `blow` battery-low · `up` s · `awake` s until sleep (`null` driving / disabled) · `nodes` · `link` (heard anything in 3 min) · `radio` (0 OK, else `radio.begin()` error) · `rssi` last rx · `rx` `dup` `bad` `tx` `lbt` counters · `bcn_n` · `bcn_in` s to next beacon (`null` = off) |
 | `nodes` | on subscribe, and whenever the table changes | `n` — the count of `node` objects that follow. **The phone replaces its table only after it has received all `n`**, so a partial update never shows as a shrunken list |
 | `node` | ×`n` after `nodes` | `id` · `name` (from HB, `""` if none) · `last` (last frame type: `HB` `PING` `PONG` `TEXT` or an L1 type) · `it` (last **status** L1 type: `RB` `RS` `CAR` `FS` `CS`, or `""`) · `info` (that L1's args, verbatim, tab-separated, ≤ 64 B) · `rssi` `snr` (last **direct** frame; `null` if only ever relayed) · `prssi` (what *they* heard *us* at, from their HB) · `hops` (`0` direct, `1`, `2`, `-1` unknown) · `age` s since last frame · `frames` |
@@ -228,7 +228,7 @@ a client MUST use `now − age` as the event time, never the receive time.
 | `bcn` | a `!CAR` beacon went out | `line` — the beacon verbatim · `n` cumulative count |
 | `pong` | the node answered an addressed `PING` | `seq` · `n` cumulative count. Also means it is now awake for 30 min |
 | `err` | a rejected command | `s` |
-| `cfg` | (BLE v1.2) reply to `NODEID` | `node_id` · `applied` (`now` \| `reboot`) |
+| `cfg` | (BLE v1.2) reply to `NODEID` / (v1.3) `CSCAL` | `node_id` · `applied` (`now` \| `reboot`) — or `cs_cal_cm` · `samples` · `peer` |
 
 Unknown `t` MUST be ignored — the registry grows the same way `!TYPE` does.
 
@@ -237,7 +237,8 @@ Unknown `t` MUST be ignored — the registry grows the same way `!TYPE` does.
 the same profile under the same `PAGER-<id>` name and adds, all as new keys /
 new `t` / new verbs per §5: `hello.kind = "air"`, `hello.board` `gas` `co_warn`
 `cs` `mesh`; `st.gas` `gst` `gmv` `gwarm` `gratio` `gco` `galarm` `cs` `cslink`
-`cspeer` `csd` `mesh` `phone_mtu` `pos` (`{lat, lon, acc, age}` or `null`, BLE v1.2);
+`cspeer` `csd` `mesh` `phone_mtu` `pos` (`{lat, lon, acc, age}` or `null`, BLE v1.2),
+`time` (`{epoch, src, age}` or `null`, BLE v1.3), `cscal` (cm, BLE v1.3);
 `msg.cut` (body truncated to 640 B); `t:"cs"`
 (`peer` `ifft` `ps` `rtt`, one finished ranging visit); `t:"mesh"` (`dir` `from`
 `text`, a BLE-mesh chat line); commands `CAL` (re-zero the gas sensor) and
@@ -255,6 +256,9 @@ multi-node client picks the right dashboard without heuristics.
 | `ID <name>` | set the display id (NVS-persisted, ≤ 24 B, `[ ] \|` and control chars stripped). Answered with a fresh `hello` |
 | `BCN` | send a `!CAR` beacon now (§8a one-off, 60 s cap) |
 | `POS <lat> <lon> [acc_m] [1]` | (BLE v1.2) hand the node the phone's fix — the node is where the phone is — for its `!POS` beacon (PROTOCOL.md §5 v1.24). 5-decimal degrees, accuracy in metres; a trailing `1` asks for one `!POS` now (distress preset). The node answers nothing; `st.pos` shows what it holds |
+| `TIME <epoch_s>` | (BLE v1.3) hand the node the phone's wall clock, Unix seconds — the same thing Profile A's `T<epoch>` does. The node keeps `epoch − uptime`, reports it in `st.time` and beacons it on the mesh as `!TM` (PROTOCOL.md §5 v1.25, `src = P`). Send once after `hello` and whenever the phone's clock jumps; the node answers nothing |
+| `CSCAL <true_m>` · `CSCAL clear` | (BLE v1.3) Channel Sounding distance calibration. With the two nodes at a known distance and ≥ 2 finished visits in the last 120 s to the same peer, the **measuring** node stores `median(raw ifft) − true_m` in centimetres and subtracts it from every ifft / phase-slope estimate from then on (rtt untouched). Reply `t:"cfg"` with `cs_cal_cm` `samples` `peer`; `hello.cs_cal_cm` carries the stored value; `t:"cs"` gains `raw`. A reflector answers `err` — calibrate the initiator |
+| `EVAC <id>` · `EVAC off` · `TAG on\|off` | (BLE v1.3, anchors) the shell's evac target and tag mode, so a phone can do what `SYS EVAC` does over LoRa for one node |
 | `NODEID <id>` | (BLE v1.2) set the routing id, persisted (`[A-Z][0-9A-F]{2}`). Answered with `t:"cfg"` saying whether it applied now or needs a reboot. The one setting a factory node must be able to take from the phone — a fleet of personal nodes cannot be a fleet of per-board firmware builds |
 
 The node, not the phone, decides what the text turns into on the air. There is no
@@ -339,6 +343,10 @@ unknown keys, unknown `t`, unknown Control verbs are ignored.
 
 ### Changelog
 
+- **BLE v1.3 · 2026-10-08** — `TIME` (phone clock → node, for `!TM` v1.25), `CSCAL`
+  distance calibration with `hello.cs_cal_cm` / `t:"cs".raw` / `t:"cfg"` fields,
+  `kind = "anchor"` for the ME25LS02 anchors (which gain Profile B in
+  `BLE_6_lora_combo`), `EVAC` / `TAG` verbs, `st.time`. All additive.
 - **BLE v1.2 · 2026-10-07** — `POS` and `NODEID` verbs, `st.pos`, `t:"cfg"`, for the
   personal-node case: the phone is the node's position source (`!POS`, PROTOCOL.md
   v1.24) and the node's routing id is set from the phone instead of at build time.
