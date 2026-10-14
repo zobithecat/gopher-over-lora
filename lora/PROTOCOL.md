@@ -1151,7 +1151,8 @@ unknown L1 type. **It MUST go out as one frame.** The 2026-10-13 run sent it as 
 body of an L2 chat — `[SOF]` · `[P50] !TX…` · `[EOF]` — because no node had an L1
 send verb on its BLE link, and the three-frame structure was the largest single
 cause of loss (a probe survives only if all three frames do, and every relay hop
-triples the airtime again). BLE_LINK v1.5 adds the `L1` verb for this.
+triples the airtime again). BLE_LINK v1.5 adds a typed `TX` verb for this — the
+node composes the line; the phone never emits a raw one.
 
 ### Emergency plane — `!SOS`  (v1.26, SOS profile)
 
