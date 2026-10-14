@@ -1,8 +1,8 @@
-# BLE link — phone ↔ LoRa node  (v1.4, live)
+# BLE link — phone ↔ LoRa node  (v1.5)
 
-> **Status: current-state spec, describes what the firmware does today (2026-10-08;
-> the BLE v1.3 anchor profile — `kind = "anchor"`, `CSCAL`, `EVAC`/`TAG` — is
-> specified ahead of its firmware PR in `BLE_6_lora_combo`).**
+> **Status: current-state spec through v1.4 (what the firmware does today, 2026-10-12).
+> v1.5 — the field-test and emergency verbs (`PING`, `TX`, `GRID`, `PWR`, `EM`, `SOS`)
+> — is specified ahead of firmware, for PROTOCOL.md v1.26.**
 > The mesh protocol is [`PROTOCOL.md`](PROTOCOL.md) and **this document changes none
 > of it** — not one byte on the air. It specifies the *other* hop: how a phone app
 > attaches to a mesh node over Bluetooth LE, what crosses that link in each
@@ -236,17 +236,21 @@ a client MUST use `now − age` as the event time, never the receive time.
 
 | `t` | when | fields |
 |---|---|---|
-| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent), `air` (the XIAO nRF54L15 combo node) or `anchor` (an ME25LS02 Channel Sounding anchor / mask node, BLE v1.3). A client that knows no other value falls back to `vehicle` |
-| `st` | on subscribe, then every **5 s** | `parked` · `sensor` (`SHT3x`/`BME280`/`BMP3xx`/`none`) · `temp` · `hum` · `hpa` · `hot` · `vbat` mV · `bpct` % · `blow` battery-low · `up` s · `awake` s until sleep (`null` driving / disabled) · `nodes` · `link` (heard anything in 3 min) · `radio` (0 OK, else `radio.begin()` error) · `rssi` last rx · `rx` `dup` `bad` `tx` `lbt` counters · `bcn_n` · `bcn_in` s to next beacon (`null` = off) |
+| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent), `air` (the XIAO nRF54L15 combo node) or `anchor` (an ME25LS02 Channel Sounding anchor / mask node, BLE v1.3). A client that knows no other value falls back to `vehicle`. (v1.5) `slot` `fwd_n` (§6 grid, `null` = not a forwarder / unset) · `pwr_max` dBm the module can do · `sos` (bool — implements the SOS profile and the CAD rendezvous; `false` on a DX-LR02 node, whose modem has no CAD and may not be able to match the SOS PHY at all — PROTOCOL §2) |
+| `st` | on subscribe, then every **5 s** | `parked` · `sensor` (`SHT3x`/`BME280`/`BMP3xx`/`none`) · `temp` · `hum` · `hpa` · `hot` · `vbat` mV · `bpct` % · `blow` battery-low · `up` s · `awake` s until sleep (`null` driving / disabled) · `nodes` · `link` (heard anything in 3 min) · `radio` (0 OK, else `radio.begin()` error) · `rssi` last rx · `rx` `dup` `bad` `tx` `lbt` counters · `bcn_n` · `bcn_in` s to next beacon (`null` = off) · (v1.5) `profile` (`normal` \| `sos`) · `profile_left_s` (`null` on normal) · `sos` (the active alarm letter this node is calling with, or `null`) · `pwr` dBm in use |
 | `nodes` | on subscribe, and whenever the table changes | `n` — the count of `node` objects that follow. **The phone replaces its table only after it has received all `n`**, so a partial update never shows as a shrunken list |
 | `node` | ×`n` after `nodes` | `id` · `name` (from HB, `""` if none) · `last` (last frame type: `HB` `PING` `PONG` `TEXT` or an L1 type) · `it` (last **status** L1 type: `RB` `RS` `CAR` `FS` `CS`, or `""`) · `info` (that L1's args, verbatim, tab-separated, ≤ 64 B) · `rssi` `snr` (last **direct** frame; `null` if only ever relayed) · `prssi` (what *they* heard *us* at, from their HB) · `hops` (`0` direct, `1`, `2`, `-1` unknown) · `age` s since last frame · `frames` |
 | `msg` | a chat message, live or replayed | `dir` (`rx`/`tx`) · `text` · for `rx`: `from` `rssi` `snr` `hops` `ttl` `partial` (§5 v1.19 idle-expired) · `age` |
 | `al` | a disaster alert `!AL` | `from` `rssi` `snr` `hops` `ttl` · `args` — the `!AL` line **after** `!AL\t`, verbatim; the phone parses the 8 fields (text last, §5) · `age` |
 | `txdone` | the L2 queue drained | — (one per `MSG` the node accepted) |
 | `bcn` | a `!CAR` beacon went out | `line` — the beacon verbatim · `n` cumulative count |
-| `pong` | the node answered an addressed `PING` | `seq` · `n` cumulative count. Also means it is now awake for 30 min |
+| `pong` | the node answered an addressed `PING` | `seq` · `n` cumulative count · (v1.5) `from` the pinger · `rssi` `snr` at which the PING was heard (the pair the node put into its PONG, PROTOCOL §10 v1.26). Also means it is now awake for 30 min |
+| `rng` | (v1.5) one row of the node's own `PING` test, per seq, when the PONG arrives or the deadline passes | `seq` · `dst` · `ok` (bool) · `late` (bool) · `rssi` `snr` (the PONG at us; `null` on a miss) · `prssi` `psnr` (the PING at them, from the PONG's optional pair; `null` if the responder is pre-v1.26) · `hops` `ttl` · `rtt_ms` · `n` seqs sent so far · `okn` answered |
+| `probe` | (v1.5) a `!TX` probe left (`dir:"tx"`) or arrived (`dir:"rx"`) | `dir` · `run` · `seq` · `ts` · `lat` `lon` · `pwr` · for `rx`: `from` `rssi` `snr` `hops` `ttl` `age`. Replayed on subscribe like `msg` (last 32), so a phone that lost BLE for a minute gets the rows back |
+| `sos` | (v1.5) a `!SOS` call arrived | `from` · `alarm` · `lat` `lon` · `batt` · `text` · `rssi` `snr` `hops` `ttl` · `age`. Replayed on subscribe like `al`; one row per copy, the phone collapses on (`from`, `alarm`) |
+| `profile` | (v1.5) the node's PHY profile changed or is about to | `profile` (`normal` \| `sos`) · `in_s` seconds until the switch (0 = done) · `hold_min` · `by` (`us` — this phone's `EM`; `<id>` — an `!EM` from that node; `scan` — the CAD rendezvous, PROTOCOL §2 v1.26) |
 | `err` | a rejected command | `s` |
-| `cfg` | (BLE v1.2) reply to `NODEID` / (v1.3) `CSCAL` / (v1.4) `RELAY`, `TTL` | `node_id` · `applied` (`now` \| `reboot`) — or `cs_cal_cm` · `samples` · `peer` — or `relay` (bool) — or `ttl` (1–3) |
+| `cfg` | (BLE v1.2) reply to `NODEID` / (v1.3) `CSCAL` / (v1.4) `RELAY`, `TTL` / (v1.5) `GRID`, `PWR` | `node_id` · `applied` (`now` \| `reboot`) — or `cs_cal_cm` · `samples` · `peer` — or `relay` (bool) — or `ttl` (1–3) — or `slot` `fwd_n` — or `pwr` (dBm actually set) |
 
 Unknown `t` MUST be ignored — the registry grows the same way `!TYPE` does.
 
@@ -283,8 +287,17 @@ multi-node client picks the right dashboard without heuristics.
 | `TTL <1-3>` | (BLE v1.4) cap on the ttl of frames **this node originates** (chat, its L1 beacons, PONG): `min(requested, cap)`. `HB` stays 1, a reply ttl chosen lower stays lower, and forwards are always `received − 1`. Persisted, applied at once; default 3. Reply `t:"cfg"` `{"ttl":2,"applied":"now"}`. **3 is the ceiling** — receivers discard `ttl > 3` as damage (§4) — and a client MUST offer only 1–3. A cap below 3 makes peers compute this node's direct frames as relayed (§10 `hops = 3 − ttl`); say so in the UI |
 | `NODEID <id>` | (BLE v1.2) set the routing id, persisted (`[A-Z][0-9A-F]{2}`). Answered with `t:"cfg"` saying whether it applied now or needs a reboot. The one setting a factory node must be able to take from the phone — a fleet of personal nodes cannot be a fleet of per-board firmware builds |
 
+| `PING <dst> [n] [cadence_s]` | (v1.5) run a §10 link check: `n` addressed `PING`s (default 10) to `<dst>` at `cadence_s` (default 10, **floored by the node at the two-hop round trip over the §6 forward grid for its `fwd_n`** — an addressed PING has one responder, so the PONG grid is not the bound, the relays are; the phone may ask for less and gets `err`). One `t:"rng"` row per seq, on the PONG or at the §10 deadline. `PING stop` aborts. Only one test at a time per node |
+| `TX <run> <seq> [<lat> <lon>] [<pwr>]` | (v1.5) emit one **`!TX` field probe** (PROTOCOL §5 v1.26) as a single L1 frame at ttl 3. The node fills `ts` from its own clock (`TIME`) and `pwr` from what it is actually using when the phone omits them; `lat lon` are the phone's fix or omitted. Echoed as `t:"probe" dir:"tx"`. `run` `[A-Za-z0-9]{1,8}`, `seq` ≥ 1 — anything else is `err`. The node composes the line; this is a typed verb, not a raw one (see below) |
+| `GRID <r> <R>` · `GRID - <R>` | (v1.5) the §6 forward grid: `r` = this node's forward slot (0…`R`−1; `-` = not a forwarder, the default), `R` = forwarders in the deployment, which every node needs for its stream pacing and `PING` cadence floor. Persisted. Reply `t:"cfg"` `{"slot":1,"fwd_n":2}`; `hello.slot` / `hello.fwd_n`. Two relays on one slot is the 2026-10-13 collision — the phone SHOULD refuse a slot it already sees on another connected node. A node holding a slot SHOULD also emit `!RS` (PROTOCOL §5 v1.17, opt-in) even if it is an endpoint: §6's "count the `!RS` ids against `R`" check cannot see a forwarder that stays silent, and v1.4's "a relaying endpoint sends no `!RS`" is relaxed here for exactly that reason |
+| `PWR <dBm>` | (v1.5) LoRa TX power for the **normal** profile, `0 … hello.pwr_max`, persisted. Reply `t:"cfg"` `{"pwr":14,"applied":"now"}`; `st.pwr`. The phone shows the 14 dBm KR920 line (§2 legal profile) and makes anything above it a deliberate choice. Ignored while on the SOS profile, which is always `pwr_max` |
+| `EM sos <switch_in_s> <hold_min>` · `EM normal [<switch_in_s>]` | (v1.5) move the fleet: the node floods `!EM` three copies on its current profile (PROTOCOL §2 v1.26) and follows its own announce — switching after `switch_in_s` (≥ 30; the phone sends 30) and holding `hold_min` (5–30) on its monotonic clock. `t:"profile"` before and after. The phone MUST ask twice before `EM sos` (§4) and MUST show the time left while on it. A node with `hello.sos = false` answers `err` |
+| `SOS <alarm> <text>` · `SOS off` | (v1.5) start / stop a distress call: the node repeats `!SOS\t<id>\t<alarm>\t<lat>\t<lon>\t<batt>\t<text>` every 60 s (PROTOCOL §5 v1.26) with the position it holds (`POS`) and its own battery, until `SOS off`. `text` ≤ 20 B after UTF-8-safe truncation. If the node is not on the SOS profile it first does the equivalent of `EM sos 30 10`. `st.sos` carries the letter. The phone's 🆘 preset becomes this, with the chat `구조 요청` kept for the normal profile |
+
 The node, not the phone, decides what the text turns into on the air. There is no
-command that emits an arbitrary line and there must not be one.
+command that emits an arbitrary line and there must not be one — `TX`, `SOS` and
+`EM` are **typed**: the phone supplies fields, the node composes the `!TYPE` line,
+and a field that does not fit the type's grammar is `err`, not a line on the air.
 
 ### 3.4 Replay on subscribe
 
@@ -307,6 +320,12 @@ notifications stay open — the status and the received chat are plaintext on th
 air regardless. Recommended once the first connection is confirmed.
 
 ## 4. App-side rules (both profiles)
+
+- **(v1.5) Emergency controls are two-step and loud.** `EM sos` and `SOS` move every
+  node in range to a 5 s-per-frame profile at the module's maximum power for up to
+  30 min. The app asks for a second confirmation naming the hold time, shows the
+  profile and the time left on every screen while it lasts, and never sends either
+  from a timer, a preset tap without confirmation, or a background task.
 
 An app that implements both profiles maps them onto one model:
 
@@ -365,6 +384,15 @@ unknown keys, unknown `t`, unknown Control verbs are ignored.
 
 ### Changelog
 
+- **BLE v1.5 · 2026-10-14** — Field-test and emergency verbs for PROTOCOL v1.26,
+  all typed (no raw-line verb, per §3.3): `PING <dst> [n] [cadence_s]` with per-seq
+  `t:"rng"` rows carrying both directions' RSSI/SNR (the PONG's new optional pair);
+  `TX <run> <seq> …` emitting the `!TX` probe as **one** L1 frame (the 2026-10-13 run
+  had to send it as a three-frame chat body); `GRID <r> <R>` for the §6 forward slot
+  and forwarder count; `PWR <dBm>`; `EM sos|normal` and `SOS <alarm> <text>` with
+  `t:"profile"`, `t:"sos"`, `st.profile` / `st.sos` / `st.pwr`, `hello.slot` /
+  `hello.fwd_n` / `hello.pwr_max` / `hello.sos`. `t:"pong"` gains `from` `rssi` `snr`.
+  §4 gains the two-step rule for emergency controls. Specified ahead of firmware.
 - **BLE v1.4 · 2026-10-12** — `RELAY 1|0` and `TTL 1..3` verbs with `hello.relay` /
   `hello.ttl`, `st.relay` / `st.fwd` / `st.ttl`, `t:"cfg"` replies. A phone-attached
   endpoint can be made a §6 relay in the field and its originated ttl capped, both
