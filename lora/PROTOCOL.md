@@ -9,7 +9,16 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.25** — _2026-10-08 (§5 time plane `!TM`: a node that knows
+**Protocol version: v1.26** — _2026-10-14 (§2 **SOS profile**: a last-resort PHY —
+SF12, the module's maximum power, long preamble — entered and left on a clock by an
+`!EM` announce, found by CAD scan when the announce was missed; §6/§8 **relay forward
+grid**: forwarders hold assigned slots and suppress a forward they have already
+overheard; §5 `!TX` field probe and `!SOS`; §10 `PONG` carries the responder's
+RSSI/SNR so one addressed ping measures both directions. Written after the
+2026-10-13 대진대 run: 612 m over two hops at 30 % PDR, two relays colliding on every
+forward, the first hop at −107 dBm)._
+
+**v1.25** — _2026-10-08 (§5 time plane `!TM`: a node that knows
 the wall-clock time says so, so nodes without a clock can stamp what they log and
 what they beacon)._
 
@@ -218,6 +227,69 @@ forwards only — originating TX calls `transmit()` directly. Both are corrected
 the legal profile. **Regulation outranks doctrine**: no outdoor, high-power or
 continuous operation on the experiment profile.
 
+### SOS profile — last resort  (v1.26)
+
+A third profile, for the minutes in which the mesh exists to get one sentence out
+of a collapsed building and nothing else matters. It trades everything the other
+two profiles value — airtime, throughput, chat, the regulatory limit — for reach.
+
+| param | SOS value | why |
+|-------|-----------|-----|
+| frequency | 922.0 MHz — **same channel** as the normal profile | the rendezvous below needs one channel |
+| spreading | **SF12** | +7.5 dB over SF9: demodulation limit −20 dB, sensitivity ≈ −137 dBm |
+| bandwidth | 125 kHz | the DX-LR02 has nothing narrower; keep one axis fixed |
+| coding rate | **4/8** | maximum parity; airtime is not the constraint here |
+| preamble | **64 symbols** (≈ 2.1 s) | longer than the scan period below, so a scanning receiver cannot miss it |
+| CRC | ON | one frame carries one life; §9's "repair later" does not apply |
+| TX power | **the module's maximum** — +22 dBm on the SX1262, whatever the DX-LR02 allows | see below |
+| traffic | **L1 only**: `!SOS`, `!EM`, `!POS`, `!AL`, `HB` (ttl 1, every 300 s). No L2 chat, no `PING`, no beacons of any other kind | a 56 B frame is ≈ 5 s on air; the channel holds a few of them a minute |
+| relaying | §6 forward grid, ttl 3, max power | |
+
+**Power is the module's maximum, unconditionally.** The regulatory table above says
+"regulation outranks doctrine" and that stays true for every other profile. The SOS
+profile is the one deliberate exception, written down here and in DOCTRINE D6: a
+person transmitting it is in danger of their life, the extra 8 dB over the 14 dBm
+limit is the difference between 400 m and 1 km through the walls that put them
+there, and Korean law recognises the act (긴급피난 — necessity, a justification that
+negates unlawfulness). The profile is bounded in time by the procedure below, so the
+exception cannot become a way of running the fleet hot.
+
+**Entry and exit are a clock, not a judgement.** A PHY change is a flag day (above):
+a node that did not switch is deaf and silent, and nobody can tell. So:
+
+1. Whoever triggers it (a person on a node, the phone over BLE) floods
+   `!EM\t<id>\tsos\t<switch_in_s>\t<hold_min>` on the **normal** profile, three
+   copies, ttl 3, spaced one full relay round apart (§8 pacing with `R`). Every node
+   that hears any copy switches to SOS `switch_in_s` seconds after *its own* receipt
+   of that copy (hop delay is seconds, `switch_in_s` is 30 or more, so the fleet lands
+   within one frame of each other) and stays for `hold_min` minutes **on its own
+   monotonic clock** — no wall clock needed. At the end it reverts to normal,
+   whatever it has or has not heard since. Hold is 5–30 min; a longer stay is a new
+   `!EM` *sent on the SOS profile*, which restarts the hold on every node that hears
+   it. `!EM … normal … 0` ends it early, by the same rule.
+2. A node that **missed the announce** finds the fleet anyway: while on the normal
+   profile an SX126x node runs a **CAD on the SOS parameters every 2 s** (≈ 70 ms at
+   SF12, a 3.5 % listening cost, and the only moments it cannot hear a normal frame).
+   SOS frames carry a 2.1 s preamble, so any SOS transmission in range is detected by
+   the next scan; on detection the node switches at once and holds for the default
+   `hold_min` (10), renewing on every SOS frame it hears. **The DX-LR02 AT modem has
+   no CAD** — vehicle pagers (`P01`–`P09`) switch only on an `!EM` they heard, and a
+   deployment that depends on them MUST send the announce three times.
+3. On the SOS profile every node keeps its `(src,pktid)` dedup and ttl exactly as in
+   §6/§7; nothing in the envelope changes. A node whose battery is below 10 % MAY
+   skip relaying and only originate.
+
+**Throughput, stated so nobody expects chat.** A 56 B frame (41 B `!SOS` plus the
+envelope) at SF12 / CR 4/8 / 64-symbol preamble is ≈ 5.4 s on air. With `R = 2`
+relays on the §6 grid, a call reaches hop 2 about `(1 + 1.5 × 2) × 5.4 × 2 ≈ 43 s`
+after it was sent, and the channel carries roughly one call a minute per originator.
+That is the design: one sentence, position, battery, repeated until someone comes.
+
+**Accepted risk (DOCTRINE D5).** `!EM` is unauthenticated: a forged one parks the
+fleet on the slow profile for `hold_min`. The bound is the hold itself — at most 30
+min, then every node reverts on its own clock — and the cost of being wrong is
+slowness, not silence.
+
 ---
 
 ## 3. Node id / addressing
@@ -395,6 +467,11 @@ doesn't know a new system type simply never shows it.
 !POS\t<id>\t<lat>\t<lon>\t<acc_m>\t<src>\t<age_s>\t<floor>
                                           ← position report (v1.24 — see below)
 !TM\t<id>\t<epoch_s>\t<src>\t<age_s>\t<tz>  ← time report (v1.25 — see below)
+!TX\t<run>\t<seq>\t<ts>\t<lat>\t<lon>\t<pwr>  ← field-test probe (v1.26 — see below)
+!EM\t<id>\t<profile>\t<switch_in_s>\t<hold_min>
+                                          ← PHY profile switch announce (v1.26 — §2 SOS)
+!SOS\t<id>\t<alarm>\t<lat>\t<lon>\t<batt>\t<text>
+                                          ← distress call, SOS profile (v1.26 — see below)
 !SR\t…                                    ← reserved: situation report uplink
                                             (small nodes → edge router, slotted; v1.9)
 !BL\t<have_rev>                            ← book catalog request  (v1.10, live — see below)
@@ -1054,6 +1131,51 @@ Reference: the T-Deck already accepts `T<epoch>` from the phone and writes an
 (`TIME` verb) and beacon it; `v-mesh-coordinator` sets it on connect and shows
 each node's clock and age.
 
+### Field-test probe — `!TX`  (v1.26)
+
+A numbered packet for measuring the mesh itself: a phone drives its node to send
+`count` of them at a fixed interval, every other phone files what its node heard,
+and the CSVs merge on `(run, seq)` into PDR, per-hop loss, latency and distance.
+
+| field | meaning |
+|-------|---------|
+| `run` | run id, `[A-Za-z0-9]{1,8}`, shared by every phone in the test |
+| `seq` | 1, 2, 3 … within the run |
+| `ts` | sender's Unix seconds (empty if it has no clock) |
+| `lat`, `lon` | sender's fix, 5 decimals (empty = none) |
+| `pwr` | TX dBm the sender believes it used (empty = unknown) |
+
+ttl 3, ≈ 45 B. A receiver that keeps a packet log records RSSI, SNR, raw ttl and its
+own position beside each one; a receiver that does not simply drops it, like any
+unknown L1 type. **It MUST go out as one frame.** The 2026-10-13 run sent it as the
+body of an L2 chat — `[SOF]` · `[P50] !TX…` · `[EOF]` — because no node had an L1
+send verb on its BLE link, and the three-frame structure was the largest single
+cause of loss (a probe survives only if all three frames do, and every relay hop
+triples the airtime again). BLE_LINK v1.5 adds the `L1` verb for this.
+
+### Emergency plane — `!SOS`  (v1.26, SOS profile)
+
+```
+!SOS\t<id>\t<alarm>\t<lat>\t<lon>\t<batt>\t<text>
+```
+
+| field | meaning |
+|-------|---------|
+| `id` | the person's node (§3) |
+| `alarm` | one letter per distress event on this node, `A`, `B` …; every retransmission of the same event carries the same letter, so a receiver shows one alarm, not one per copy |
+| `lat`, `lon` | 5 decimals, empty if unknown — a node without a fix still calls |
+| `batt` | percent, so the receiver knows how long the caller can keep calling |
+| `text` | ≤ 20 B UTF-8, **last field**, may contain tabs. "TRAPPED 2F", "3 INJURED" — not a conversation |
+
+ttl 3, always. The originator **repeats the call every 60 s** while the alarm is set,
+each copy with a new `pktid`, offset into the minute by `FNV1a(id) mod 8 × ToA` so two
+callers in range of each other do not line up. Relays forward it on the §6 grid at
+maximum power. There is no acknowledgement: the receiver that matters is a person
+with a phone, and the `alarm` letter plus the repetition is what lets that person
+know the caller is still there. On the normal profile the line is parsed and shown
+like any L1 type but is not expected — a node that originates `!SOS` first sends
+`!EM` (§2) and moves the fleet.
+
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
 12V 4-pin PWM fan controllers (`lora-fan-control` repo, XIAO ESP32S3 +
@@ -1232,7 +1354,7 @@ guarantee unnecessary to trust.
 | L2 | **text** (multi-packet) | `[SOF]` · `<chunk>`… · `[EOF]` | 3 |
 | L0 | **heartbeat** | `HB` \| `HB\t<id>` \| `HB\t<id>\trssi=<v>` | **1** |
 | L0 | **range ping** | `PING\t<seq>\t<id>[\t<dst>]` | 3 |
-| L0 | **range pong** | `PONG\t<seq>\t<id>` | 3 |
+| L0 | **range pong** | `PONG\t<seq>\t<id>[\t<rssi>\t<snr>]` (optional pair since v1.26) | 3 |
 | L1 | **system** | `!<TYPE>\t…` (registry above) | 3 (per-type) |
 
 **Text.** Body is chunked into **≤ 60 B UTF-8-safe** pieces (`LORA_MAX_LINE_BYTES`);
@@ -1295,6 +1417,49 @@ if src == NODE_ID:           drop            # our own echo
 if seen(src,pktid):          drop            # dedup → kills loops
 if ttl > 1:                  forward(ttl-1)  # after LBT (§8)
 ```
+
+### Forward grid and overhear suppression  (v1.26)
+
+Two relays that hear the same frame forward it at the same instant: both finish
+LBT on a quiet channel, both key up, and CAD — one symbol wide — never sees a
+transmission that starts when its own does. Measured 2026-10-13 (대진대, `P51` and
+`P52` both relaying, 350–415 m from the sender): three receivers logged the *same*
+five of twenty probes, every relayed copy arriving within one ToA of the other
+relay's, PDR 25–30 % at 612 m while the first hop itself was marginal. Hashing cannot
+fix it (§8, "assigned, not hashed") and a blocking hold was tried and reverted (§8).
+So, as for PONG, the forward is **scheduled into an assigned slot and the radio stays
+in receive until then**:
+
+```
+fwd_at  = t_rx_end + 1.5 × ToA_rx × r          r = 0 … R−1, assigned, unique
+                                                 R = number of forwarders in the deployment
+at fwd_at:  LBT (CAD); busy → backoff ≤ ToA_rx/2, re-listen, give up at the next slot
+```
+
+- **`r` is a deployment constant** carried in the relay's configuration (BLE
+  `SLOT`, the shell), like a PONG slot. Two forwarders in one slot are the 2026-10-13
+  result again; a deployment MUST assign them before the walk, and the passive panel
+  (`!RS` ids, §10) is how a phone checks the count it hears against `R`.
+- **Overhear suppression.** While waiting for its slot a relay keeps receiving. If a
+  copy of the same `(src, pktid)` with a **lower ttl** arrives — another relay's
+  forward — **and it arrives at ≥ −90 dBm**, the pending forward is cancelled: a
+  forwarder that close to us covers what we cover, and the second copy would only
+  burn its slot. A weak overheard copy (a distant relay) does not cancel, because its
+  coverage and ours differ, which is the whole reason there are two relays. Dedup
+  (§7) still drops the overheard copy itself; suppression is the one extra bit of
+  state — "a forward is pending for this key".
+- **The sender's pacing must cover the grid.** With `R` forwarders a frame is on
+  the air `1 + 1.5 × R` times before the channel is clear for the next one, so §8's
+  stream gap becomes `gap ≥ ToA × (1 + 1.5 × R) × 1.3`. A sender that paces for one
+  relay while two are deployed is what the three-frame probe looked like on
+  2026-10-13: the second relay's forward landing on the sender's next chunk.
+- **Hop 2 is slotted too**: a frame that arrives already forwarded (ttl 2) is
+  scheduled by the same rule from its own `t_rx_end`, so the worst-case time for a
+  frame to cross two hops is `2 × (1 + 1.5 × R) × ToA`. That number is what the
+  deployment's `R` buys and costs; keep `R ≤ 4`.
+- A relay that is **not** in the grid (older firmware, `r` unset) forwards as before
+  — slot 0, immediately after LBT. Mixed fleets degrade to today's behaviour, not
+  below it.
 
 ---
 
@@ -1456,9 +1621,13 @@ that hears more distinct `!RB`/`!RS` ids than its `S` has a stale config and SHO
 widen its cadence to the count it actually hears.
 
 **Relay LBT (listen-before-talk).** `scanChannel()` (CAD) before every forward;
-transmit only on `RADIOLIB_CHANNEL_FREE`; short backoff + re-listen. **Do NOT** add
-a pre-forward *hold* on the relay — it makes the relay deaf during a burst and
-drops the sender's next chunk (tried, reverted).
+transmit only on `RADIOLIB_CHANNEL_FREE`; short backoff + re-listen. **Do NOT** add a
+*blocking* pre-forward hold on the relay — a hold that parks the task makes the
+relay deaf during a burst and drops the sender's next chunk (tried, reverted).
+**A scheduled slot is not a hold (v1.26):** the relay stays in receive until its
+§6 grid slot, forwards from the idle point exactly as a Range PONG is fired, and
+keeps hearing — and dedup-dropping, or overhear-suppressing on — everything that
+arrives meanwhile. The two rules are the same rule: never block the receiver.
 
 ---
 
@@ -1620,6 +1789,22 @@ the node that answered, not the node that asked — a receiver filtering PONGs b
 "is this my test?" on that field throws every reply away (it did, for one whole
 run). The seq is the only handle; a PONG for a seq the receiver never sent is
 another node's test.
+
+**PONG carries the responder's receive margin (v1.26).** `PONG\t<seq>\t<id>\t<rssi>\t<snr>`
+— the RSSI and SNR at which the responder heard the `PING`. The pinger already
+measures the PONG; with the two optional fields one addressed ping yields **both
+directions** of the link, which is what a crew placing a relay needs to know and
+what no amount of one-way RSSI tells them (2026-10-13: a 41 m link read −94 dBm on
+one side and the other side was never measured, so a bad antenna was found a day
+late from the CSVs). Receivers split the first **four** tabs; the fields are
+optional and a two-field PONG stays valid. RX first, TX second, as always.
+
+**Link check (v1.26).** Before a walk, two nodes at their intended spots exchange
+addressed `PING`s (10 s cadence, 10 each, alternating) and both phones read the
+per-seq table: success count, RSSI/SNR each way, hops. **A hop that does not show
+≥ 10 dB of margin both ways — about −100 dBm / SNR ≥ 0 at SF9 — is not a hop**; move
+the relay before measuring anything else. This is the procedure the 2026-10-13 run
+skipped, and its first hop was at −107 dBm.
 ---
 
 ## 11. Where to change things
@@ -1657,7 +1842,8 @@ only live in a superseded file stop being read.
 - **Actuator writes (`!FAN`, `!SYS`) are ungated.** They are marked gate-eligible;
   enforcement is scheduled with the badge layer (v2.x). This is a peacetime product
   safety question, not a disaster one.
-- **Scale bound**: naive flood + dedup/TTL, no overhear suppression. Sized for one
+- **Scale bound**: naive flood + dedup/TTL, with v1.26's slotted forwards and
+  RSSI-gated overhear suppression (§6) and no routing. Sized for one
   building with a handful of forwarders; the downlink cost is independent of how
   many leaves listen, and the uplink is what must stay slotted (DOCTRINE D3).
 
@@ -1665,6 +1851,20 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.26 · 2026-10-14** — **§2 SOS profile**: SF12 / CR 4/8 / 64-symbol preamble /
+  CRC on / **module maximum power** (the one stated exception to "regulation
+  outranks doctrine", DOCTRINE D6), L1-only traffic, entered by a three-copy `!EM`
+  announce and left on each node's own clock after `hold_min`; nodes that missed
+  the announce find it by a 2 s CAD scan on the SOS parameters (SX126x only — the
+  DX-LR02 pagers switch on `!EM` alone). **§6 forward grid**: a relay forwards in an
+  assigned slot `1.5 × ToA_rx × r` while staying in receive, cancels the forward if
+  it overhears another relay's copy at ≥ −90 dBm, and the sender's gap grows to
+  `(1 + 1.5 × R) × ToA × 1.3`; §8's hold ban is restated as a ban on *blocking*. **§5
+  `!TX`** field probe (one frame, never an L2 body), **`!SOS`** distress call
+  (repeated every 60 s, `alarm` letter per event, ≤ 20 B text). **§10** `PONG` may
+  carry the responder's RSSI/SNR; a link-check procedure before every walk.
+  Triggered by the 2026-10-13 대진대 run: 116 m direct 95 %, 612 m over two relays
+  30 %, both relays forwarding on the same instant, the first hop at −107 dBm.
 - **v1.25 · 2026-10-08** — **§3 id allocation and node classes**: `P01`–`P09`
   vehicle pagers, `P0A`–`P4F` and `P50`–`P5F` mask nodes (every nRF54L15
   board), the letter `P` read as "personal", classes advertised by
