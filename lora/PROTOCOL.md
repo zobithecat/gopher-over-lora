@@ -9,7 +9,14 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.26** — _2026-10-14 (§2 **SOS profile**: a last-resort PHY —
+**Protocol version: v1.27** — _2026-10-14 (§5 **addressed messages** `!MSG` / `!ACK`:
+one-frame unicast with an end-to-end receipt and up to three sends, on top of the
+flood — the first thing in this protocol that can say "it reached that person";
+§6 **directed forwarding**: a relay that has not heard the destination lately
+waits one slot and yields to one that has. No routing, no route discovery, no
+change to the envelope)._
+
+**v1.26** — _2026-10-14 (§2 **SOS profile**: a last-resort PHY —
 SF12, the module's maximum power, long preamble — entered and left on a clock by an
 `!EM` announce, found by CAD scan when the announce was missed; §6/§8 **relay forward
 grid**: forwarders hold assigned slots and suppress a forward they have already
@@ -487,6 +494,8 @@ doesn't know a new system type simply never shows it.
                                           ← PHY profile switch announce (v1.26 — §2 SOS)
 !SOS\t<id>\t<alarm>\t<lat>\t<lon>\t<batt>\t<text>
                                           ← distress call, SOS profile (v1.26 — see below)
+!MSG\t<dst>\t<mid>\t<text>                ← addressed message, one frame (v1.27 — see below)
+!ACK\t<dst>\t<mid>                         ← its receipt, from the destination (v1.27)
 !SR\t…                                    ← reserved: situation report uplink
                                             (small nodes → edge router, slotted; v1.9)
 !BL\t<have_rev>                            ← book catalog request  (v1.10, live — see below)
@@ -1193,6 +1202,62 @@ know the caller is still there. On the normal profile the line is parsed and sho
 like any L1 type but is not expected — a node that originates `!SOS` first sends
 `!EM` (§2) and moves the fleet.
 
+### Addressed messages — `!MSG` / `!ACK`  (v1.27)
+
+Everything above this line is broadcast: a frame goes to whoever hears it, and the
+sender never learns who did. That is right for alerts, news and beacons (DOCTRINE
+D3 — a downlink costs the same whether ten or a thousand listen) and wrong for the
+two things a person in a building actually types: *a message to one other person*
+and *are you there*. `!MSG` is the unicast primitive — **addressed, acknowledged,
+one frame** — and it rides the existing flood: no routing table, no route
+discovery, no new envelope field. The receipt is what makes retransmission
+meaningful, and retransmission is the largest delivery lever this fleet has
+(`04-collision-avoidance.md` §2: 78 % per round becomes 99 % in three).
+
+```
+!MSG\t<dst>\t<mid>\t<text>       sender → dst, ttl 3
+!ACK\t<dst>\t<mid>               dst → sender (dst here = the ORIGINAL sender), ttl per §8
+```
+
+| field | meaning |
+|-------|---------|
+| `dst` | routing id (§3) of the one node this is for. No wildcard — broadcast is L2's job |
+| `mid` | message id, **unique per sender**: base36 of a per-node counter, 1–4 chars, persisted so a reboot does not reuse a live id. Every retransmission of one message carries the **same `mid`** and a **new envelope `pktid`** |
+| `text` | ≤ **40 B** UTF-8, last field, may contain tabs; newlines `[NL]` as in L2. The frame stays under 60 B with the envelope — **one chunk, always**. Longer text is several `!MSG` with their own `mid`s (the app splits and shows them as one), or an L2 chat without a receipt |
+
+**Sender.** Sends, then waits one round trip:
+
+```
+rtt_max = 2 × (1 + 1.5 × R) × ToA_msg × 2  + 4 × ToA_msg         (there and back over two hops, plus the ACK hold)
+```
+
+No `!ACK` by then → resend with the same `mid`, after a backoff of
+`FNV1a(src) mod 8 × ToA + random(0 … ToA)`. **Three sends in all**, then the message
+is *undelivered* and the sender says so (the phone shows it; the node's `msg`
+event carries it). A late `!ACK` after the third timeout still marks it delivered —
+the receipt is never wrong, only the deadline is.
+
+**Destination.** On every `!MSG` whose `dst` is its own id, **every time, including
+duplicates**: hold `4 × ToA_rx` (§8 — never answer inline) and send `!ACK`. It keeps a
+ring of the last 32 `(src, mid)` it has shown, so a retransmission is acknowledged
+again but displayed once — envelope dedup (§7) cannot do this, because each
+retransmission is a new `pktid` on purpose. The `!ACK`'s ttl follows §8 v1.22:
+`hops + 1`, raised to ≥ 2 when the `!MSG` arrived below −95 dBm or SNR < 5, so the
+receipt gets the relay cover the message had.
+
+**Everyone else.** A node that is not `dst` parses nothing and shows nothing. Relays
+forward both lines as ordinary frames, with the §6 directed-forwarding rule below.
+A relay that is itself `dst` acknowledges *and* does not forward (there is nobody
+further to reach).
+
+**What it is not.** It is not a transport: no sequence numbers across messages, no
+ordering, no fragmentation. It is not a route: the third send floods exactly like the
+first. And it is not for the SOS profile, whose receiver is a person and whose
+"receipt" is the caller still hearing the fleet (§2) — the §2 traffic list does not
+change. A link measured at 30 % per round (612 m, 2026-10-13) reaches 66 % after three
+sends; the receipt tells the sender that honestly instead of pretending. Margin first
+(§10 link check), receipts second.
+
 ### Fan control — `!FAN` / `!FS`  (v1.7, live)
 
 12V 4-pin PWM fan controllers (`lora-fan-control` repo, XIAO ESP32S3 +
@@ -1489,6 +1554,31 @@ at fwd_at:  LBT (CAD); busy → backoff ≤ ToA_rx/2, re-listen, give up at the 
 - A relay that is **not** in the grid (older firmware, `r` unset) forwards as before
   — slot 0, immediately after LBT. Mixed fleets degrade to today's behaviour, not
   below it.
+
+### Directed forwarding for addressed frames  (v1.27)
+
+A flood carries an `!MSG` to every corner of the mesh although only one node wants
+it. The full answer is a routing table; the cheap answer, which is all this fleet
+needs at 2–4 relays, is one bit of knowledge every relay already has — **its
+neighbour table** (§5, `HB` at ttl 1 is direct range by construction):
+
+```
+on a forwardable !MSG or !ACK with destination d:
+  if d heard DIRECTLY within the last 10 min:   forward in own slot r        (as v1.26)
+  else:                                         forward in slot r + 1, and
+                                                cancel if any copy is overheard first
+                                                (no RSSI gate: any copy means someone
+                                                 nearer to d is carrying it)
+```
+
+So the relay that can actually reach `d` goes first; a relay that cannot waits one
+slot and usually hears that it need not bother. Nothing is dropped on knowledge
+alone: a relay that has never heard `d` still forwards if nobody else does, which
+is the flood this rides on. `R` and the sender's pacing (§8) already budget the
+extra slot. `!ACK` is directed by the same rule toward the original sender.
+`HB` ttl 1 and the neighbour table are the only state; a relay without the table
+(older firmware) forwards in its own slot as v1.26 and loses nothing but the
+saving.
 
 ---
 
@@ -1860,7 +1950,9 @@ only live in a superseded file stop being read.
 **Undetected today**
 - Frame-internal corruption (§9) — PHY CRC is off until v2.0.
 - Chat (L2) chunk reordering when direct and relayed paths are both alive; `!GD`
-  solved this with explicit `i`/`n`, the chat path has not adopted it yet.
+  solved this with explicit `i`/`n`, the chat path has not adopted it yet. Since
+  v1.27 the acknowledged path is `!MSG` (one frame, no chunks); L2 chat stays the
+  unacknowledged, multi-frame, everybody-sees-it path.
 
 **Accepted deliberately** (DOCTRINE D5 — availability outranks authentication)
 - **Alerts, cancels and news are unauthenticated.** Anyone matching the PHY can
@@ -1880,6 +1972,21 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.27 · 2026-10-14** — **§5 addressed messages `!MSG` / `!ACK`**: one-frame
+  unicast (`dst`, per-sender `mid`, ≤ 40 B text) with an end-to-end receipt; the
+  destination acknowledges every copy after the §8 hold with a ttl that honours link
+  margin (v1.22) and shows each `(src, mid)` once; the sender retransmits with the
+  same `mid` and a new `pktid` up to three sends, then reports *undelivered*.
+  **§6 directed forwarding**: a relay forwards an addressed frame in its own slot if
+  it has heard the destination directly in the last 10 min, else one slot later and
+  only if no other copy was overheard. No envelope change, no routing, no route
+  discovery — DOCTRINE D3/D4 stand: broadcast stays unacknowledged, routing (if
+  ever) belongs to the fixed inter-floor backhaul. Why now: the 2026-10-13 run
+  showed the fleet cannot tell "it reached that person" from "it was transmitted",
+  and `04-collision-avoidance.md` had already found ACK + 3 sends to be the largest
+  delivery lever (24×). Why not routing: a 2–4-relay mesh of walking people changes
+  shape faster than any route lives, and what failed in the field was link margin
+  and relay collisions (v1.26), not flood cost.
 - **v1.26 · 2026-10-14** — **§2 SOS profile**: SF12 / CR 4/8 / 64-symbol preamble /
   CRC on / **module maximum power** (the one stated exception to "regulation
   outranks doctrine", DOCTRINE D6), L1-only traffic, entered by a three-copy `!EM`
