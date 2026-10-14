@@ -1,8 +1,9 @@
-# BLE link — phone ↔ LoRa node  (v1.5)
+# BLE link — phone ↔ LoRa node  (v1.6)
 
 > **Status: current-state spec through v1.4 (what the firmware does today, 2026-10-12).
 > v1.5 — the field-test and emergency verbs (`PING`, `TX`, `GRID`, `PWR`, `EM`, `SOS`)
-> — is specified ahead of firmware, for PROTOCOL.md v1.26.**
+> — is specified ahead of firmware, for PROTOCOL.md v1.26; v1.6 — addressed
+> messages with receipts (`MSG <dst> …`, `t:"msg"` receipt fields) — for v1.27.**
 > The mesh protocol is [`PROTOCOL.md`](PROTOCOL.md) and **this document changes none
 > of it** — not one byte on the air. It specifies the *other* hop: how a phone app
 > attaches to a mesh node over Bluetooth LE, what crosses that link in each
@@ -236,11 +237,11 @@ a client MUST use `now − age` as the event time, never the receive time.
 
 | `t` | when | fields |
 |---|---|---|
-| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent), `air` (the XIAO nRF54L15 combo node) or `anchor` (an ME25LS02 Channel Sounding anchor / mask node, BLE v1.3). A client that knows no other value falls back to `vehicle`. (v1.5) `slot` `fwd_n` (§6 grid, `null` = not a forwarder / unset) · `pwr_max` dBm the module can do · `sos` (bool — implements the SOS profile and the CAD rendezvous; `false` on a DX-LR02 node, whose modem has no CAD and may not be able to match the SOS PHY at all — PROTOCOL §2) |
-| `st` | on subscribe, then every **5 s** | `parked` · `sensor` (`SHT3x`/`BME280`/`BMP3xx`/`none`) · `temp` · `hum` · `hpa` · `hot` · `vbat` mV · `bpct` % · `blow` battery-low · `up` s · `awake` s until sleep (`null` driving / disabled) · `nodes` · `link` (heard anything in 3 min) · `radio` (0 OK, else `radio.begin()` error) · `rssi` last rx · `rx` `dup` `bad` `tx` `lbt` counters · `bcn_n` · `bcn_in` s to next beacon (`null` = off) · (v1.5) `profile` (`normal` \| `sos`) · `profile_left_s` (`null` on normal) · `sos` (the active alarm letter this node is calling with, or `null`) · `pwr` dBm in use |
+| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent), `air` (the XIAO nRF54L15 combo node) or `anchor` (an ME25LS02 Channel Sounding anchor / mask node, BLE v1.3). A client that knows no other value falls back to `vehicle`. (v1.5) `slot` `fwd_n` (§6 grid, `null` = not a forwarder / unset) · `pwr_max` dBm the module can do · `sos` (bool — implements the SOS profile and the CAD rendezvous; `false` on a DX-LR02 node, whose modem has no CAD and may not be able to match the SOS PHY at all — PROTOCOL §2) · (v1.6) `amsg` (bool — implements `!MSG` / `!ACK`; a phone offers the addressed send only when true) |
+| `st` | on subscribe, then every **5 s** | `parked` · `sensor` (`SHT3x`/`BME280`/`BMP3xx`/`none`) · `temp` · `hum` · `hpa` · `hot` · `vbat` mV · `bpct` % · `blow` battery-low · `up` s · `awake` s until sleep (`null` driving / disabled) · `nodes` · `link` (heard anything in 3 min) · `radio` (0 OK, else `radio.begin()` error) · `rssi` last rx · `rx` `dup` `bad` `tx` `lbt` counters · `bcn_n` · `bcn_in` s to next beacon (`null` = off) · (v1.5) `profile` (`normal` \| `sos`) · `profile_left_s` (`null` on normal) · `sos` (the active alarm letter this node is calling with, or `null`) · `pwr` dBm in use · (v1.6) `pend` addressed messages still waiting for a receipt |
 | `nodes` | on subscribe, and whenever the table changes | `n` — the count of `node` objects that follow. **The phone replaces its table only after it has received all `n`**, so a partial update never shows as a shrunken list |
 | `node` | ×`n` after `nodes` | `id` · `name` (from HB, `""` if none) · `last` (last frame type: `HB` `PING` `PONG` `TEXT` or an L1 type) · `it` (last **status** L1 type: `RB` `RS` `CAR` `FS` `CS`, or `""`) · `info` (that L1's args, verbatim, tab-separated, ≤ 64 B) · `rssi` `snr` (last **direct** frame; `null` if only ever relayed) · `prssi` (what *they* heard *us* at, from their HB) · `hops` (`0` direct, `1`, `2`, `-1` unknown) · `age` s since last frame · `frames` |
-| `msg` | a chat message, live or replayed | `dir` (`rx`/`tx`) · `text` · for `rx`: `from` `rssi` `snr` `hops` `ttl` `partial` (§5 v1.19 idle-expired) · `age` |
+| `msg` | a chat message, live or replayed | `dir` (`rx`/`tx`) · `text` · for `rx`: `from` `rssi` `snr` `hops` `ttl` `partial` (§5 v1.19 idle-expired) · `age`. **(v1.6) Addressed messages** (PROTOCOL §5 v1.27 `!MSG`) carry `dst` and `mid` in both directions; a `tx` row also carries `tries` (sends so far, 1–3) and `state` (`sent` → `acked` \| `undelivered`), and the node re-emits the row — same `mid`, `dir:"tx"`, no `text` — every time `tries` or `state` changes, so the phone updates one bubble. An `rx` row with `mid` is one the node has acknowledged on the air; the node shows each `(from, mid)` once, so the phone never sees the retransmissions |
 | `al` | a disaster alert `!AL` | `from` `rssi` `snr` `hops` `ttl` · `args` — the `!AL` line **after** `!AL\t`, verbatim; the phone parses the 8 fields (text last, §5) · `age` |
 | `txdone` | the L2 queue drained | — (one per `MSG` the node accepted) |
 | `bcn` | a `!CAR` beacon went out | `line` — the beacon verbatim · `n` cumulative count |
@@ -277,6 +278,8 @@ multi-node client picks the right dashboard without heuristics.
 |---|---|
 | `GET` | re-send everything (§3.4). **Not needed after subscribing** — the subscribe already triggers it; a `GET` there replays history twice |
 | `MSG <text>` | send `<text>` as one L2 message, ≤ 480 B after UTF-8-safe truncation, newlines flattened to spaces. The node prefixes `[<name>] ` and frames/chunks/paces exactly as the T-Deck does (§2.4). Echoed back at once as `msg dir=tx age=0`; `txdone` follows when it has left the radio |
+| `MSG @<dst> <text>` | (v1.6) send `<text>` as **one addressed `!MSG`** to routing id `<dst>` (PROTOCOL §5 v1.27): the node picks the `mid`, sends up to three times and acknowledges the receipt. `<text>` ≤ 40 B after UTF-8-safe truncation — longer is `err` (`"amsg > 40 B"`), **not** silently split: the phone splits into several `MSG @` with its own numbering if it wants, and shows them as one. No `[<name>] ` prefix on the air (the envelope `src` names the sender; the phone resolves the display name from its node table). Echoed as `msg dir=tx mid=… tries=1 state=sent`, then re-emitted on every change; `txdone` is **not** sent for it — the receipt is the completion. `<dst>` must match `[A-Z][0-9A-F]{2}` and differ from the node's own id, else `err`; the `@` must be followed by exactly that pattern and a space, otherwise the whole text is ordinary chat. Refused with `err` on the SOS profile (§2 v1.26 traffic list) and on nodes with `hello.amsg` false |
+| `MSG @cancel <mid>` | (v1.6) stop retransmitting that message; the row goes to `state:"undelivered"` at once unless a receipt already arrived. The `@` is what keeps it out of the chat namespace: a person typing `cancel 3` into a broadcast chat must get a broadcast chat. **Reserved forms**: a `MSG` whose text begins with `@` + a routing id + space, or `@cancel` + space, is the addressed family and is never sent as L2 chat; a client that must broadcast such a text prefixes it with a second `@`, which the node strips once (`@@P21 hi` → chat `@P21 hi`) |
 | `ID <name>` | set the display id (NVS-persisted, ≤ 24 B, `[ ] \|` and control chars stripped). Answered with a fresh `hello` |
 | `BCN` | send a `!CAR` beacon now (§8a one-off, 60 s cap) |
 | `POS <lat> <lon> [acc_m] [1]` | (BLE v1.2) hand the node the phone's fix — the node is where the phone is — for its `!POS` beacon (PROTOCOL.md §5 v1.24). 5-decimal degrees, accuracy in metres; a trailing `1` asks for one `!POS` now (distress preset). The node answers nothing; `st.pos` shows what it holds |
@@ -321,6 +324,11 @@ air regardless. Recommended once the first connection is confirmed.
 
 ## 4. App-side rules (both profiles)
 
+- **(v1.6) A receipt is a fact, a bubble is a guess.** The phone shows an addressed
+  message as *sent* until the node reports `acked` or `undelivered`, and never infers
+  delivery from `txdone`, from time passed, or from the destination's later chatter.
+  *Undelivered* is shown as plainly as *delivered* — the point of the receipt is the
+  honest negative — with a one-tap resend that is a new `MSG @` (new `mid`).
 - **(v1.5) Emergency controls are two-step and loud.** `EM sos` and `SOS` move every
   node in range to a 5 s-per-frame profile at the module's maximum power for up to
   30 min. The app asks for a second confirmation naming the hold time, shows the
@@ -384,6 +392,13 @@ unknown keys, unknown `t`, unknown Control verbs are ignored.
 
 ### Changelog
 
+- **BLE v1.6 · 2026-10-14** — Addressed messages for PROTOCOL v1.27: `MSG @<dst> <text>`
+  (≤ 40 B, one `!MSG` frame, up to three sends by the node), `MSG @cancel <mid>`;
+  `t:"msg"` gains `dst` `mid` `tries` `state` (`sent` → `acked` \| `undelivered`) and
+  is re-emitted on every change so the phone keeps one bubble per `mid`; received
+  `!MSG` rows carry `from` `mid` and are shown once. `st.pend`, `hello.amsg`. §4: a
+  receipt is a fact, a bubble is a guess — delivery is never inferred. The native
+  app already draws "도달 확인 / 도달 안 됨" for the BLE-mesh receipts and reuses it.
 - **BLE v1.5 · 2026-10-14** — Field-test and emergency verbs for PROTOCOL v1.26,
   all typed (no raw-line verb, per §3.3): `PING <dst> [n] [cadence_s]` with per-seq
   `t:"rng"` rows carrying both directions' RSSI/SNR (the PONG's new optional pair);
