@@ -1,4 +1,4 @@
-# BLE link — phone ↔ LoRa node  (v1.3, live)
+# BLE link — phone ↔ LoRa node  (v1.4, live)
 
 > **Status: current-state spec, describes what the firmware does today (2026-10-08;
 > the BLE v1.3 anchor profile — `kind = "anchor"`, `CSCAL`, `EVAC`/`TAG` — is
@@ -246,7 +246,7 @@ a client MUST use `now − age` as the event time, never the receive time.
 | `bcn` | a `!CAR` beacon went out | `line` — the beacon verbatim · `n` cumulative count |
 | `pong` | the node answered an addressed `PING` | `seq` · `n` cumulative count. Also means it is now awake for 30 min |
 | `err` | a rejected command | `s` |
-| `cfg` | (BLE v1.2) reply to `NODEID` / (v1.3) `CSCAL` | `node_id` · `applied` (`now` \| `reboot`) — or `cs_cal_cm` · `samples` · `peer` |
+| `cfg` | (BLE v1.2) reply to `NODEID` / (v1.3) `CSCAL` / (v1.4) `RELAY`, `TTL` | `node_id` · `applied` (`now` \| `reboot`) — or `cs_cal_cm` · `samples` · `peer` — or `relay` (bool) — or `ttl` (1–3) |
 
 Unknown `t` MUST be ignored — the registry grows the same way `!TYPE` does.
 
@@ -256,7 +256,9 @@ the same profile under the same `PAGER-<id>` name and adds, all as new keys /
 new `t` / new verbs per §5: `hello.kind = "air"`, `hello.board` `gas` `co_warn`
 `cs` `mesh`; `st.gas` `gst` `gmv` `gwarm` `gratio` `gco` `galarm` `cs` `cslink`
 `cspeer` `csd` `mesh` `phone_mtu` `pos` (`{lat, lon, acc, age}` or `null`, BLE v1.2),
-`time` (`{epoch, src, age}` or `null`, BLE v1.3), `cscal` (cm, BLE v1.3);
+`time` (`{epoch, src, age}` or `null`, BLE v1.3), `cscal` (cm, BLE v1.3), `relay` (bool), `fwd`
+(frames forwarded since boot), `ttl` (the cap, BLE v1.4) — and `hello.relay` / `hello.ttl`
+carry the same two settings; a `hello` **without** `relay` is firmware that has no relay role;
 `msg.cut` (body truncated to 640 B); `t:"cs"`
 (`peer` `ifft` `ps` `rtt`, one finished ranging visit); `t:"mesh"` (`dir` `from`
 `text`, a BLE-mesh chat line); commands `CAL` (re-zero the gas sensor) and
@@ -277,6 +279,8 @@ multi-node client picks the right dashboard without heuristics.
 | `TIME <epoch_s>` | (BLE v1.3) hand the node the phone's wall clock, Unix seconds — the same thing Profile A's `T<epoch>` does. The node keeps `epoch − uptime`, reports it in `st.time` and beacons it on the mesh as `!TM` (PROTOCOL.md §5 v1.25, `src = P`). Send once after `hello` and whenever the phone's clock jumps; the node answers nothing |
 | `CSCAL <true_m>` · `CSCAL clear` | (BLE v1.3) Channel Sounding distance calibration. With the two nodes at a known distance and ≥ 2 finished visits in the last 120 s to the same peer, the **measuring** node stores `median(raw ifft) − true_m` in centimetres and subtracts it from every ifft / phase-slope estimate from then on (rtt untouched). Reply `t:"cfg"` with `cs_cal_cm` `samples` `peer`; `hello.cs_cal_cm` carries the stored value; `t:"cs"` gains `raw`. A reflector answers `err` — calibrate the initiator |
 | `EVAC <id>` · `EVAC off` · `TAG on\|off` | (BLE v1.3, anchors) the anchor shell's evac target and tag mode — the anchor firmware's `SYS EVAC` command, which is **not yet a registered PROTOCOL.md §5 type**; register it there before relying on it over LoRa |
+| `RELAY 1` · `RELAY 0` | (BLE v1.4) turn the PROTOCOL.md §6 **relay role** on or off on this node: with it on, every new frame that passes grammar / own-echo / dedup and has `ttl > 1` is re-sent with `src` and `pktid` kept and `ttl − 1`, after LBT and with no pre-forward hold (§8), ahead of the node's own PONG / L1 / HB and not subject to §8a deferral — except inside the node's own `[SOF]`…`[EOF]` (§5 v1.19), where a forward waits and is dropped after 5 s. Persisted, applied at once; default off. Reply `t:"cfg"` `{"relay":true,"applied":"now"}`. A relaying endpoint still sends no `!RS` and still does not answer a broadcast `PING` (§10) |
+| `TTL <1-3>` | (BLE v1.4) cap on the ttl of frames **this node originates** (chat, its L1 beacons, PONG): `min(requested, cap)`. `HB` stays 1, a reply ttl chosen lower stays lower, and forwards are always `received − 1`. Persisted, applied at once; default 3. Reply `t:"cfg"` `{"ttl":2,"applied":"now"}`. **3 is the ceiling** — receivers discard `ttl > 3` as damage (§4) — and a client MUST offer only 1–3. A cap below 3 makes peers compute this node's direct frames as relayed (§10 `hops = 3 − ttl`); say so in the UI |
 | `NODEID <id>` | (BLE v1.2) set the routing id, persisted (`[A-Z][0-9A-F]{2}`). Answered with `t:"cfg"` saying whether it applied now or needs a reboot. The one setting a factory node must be able to take from the phone — a fleet of personal nodes cannot be a fleet of per-board firmware builds |
 
 The node, not the phone, decides what the text turns into on the air. There is no
@@ -361,6 +365,12 @@ unknown keys, unknown `t`, unknown Control verbs are ignored.
 
 ### Changelog
 
+- **BLE v1.4 · 2026-10-12** — `RELAY 1|0` and `TTL 1..3` verbs with `hello.relay` /
+  `hello.ttl`, `st.relay` / `st.fwd` / `st.ttl`, `t:"cfg"` replies. A phone-attached
+  endpoint can be made a §6 relay in the field and its originated ttl capped, both
+  persisted on the node and applied at once. Firmware: `BLE_6_lora_combo-seeeed` main
+  (P50 verified on hardware), `BLE_6_lora_combo` #7. The firmware README's "LoRa 릴레이"
+  section is the reference for the forwarding rules this summarises.
 - **BLE v1.3 · 2026-10-08** — Names and classes stated: `PAGER-<id>` on every
   Profile B node, advertised name over GAP name (iOS caches the latter), class
   from `hello.kind` with the PROTOCOL §3 id ranges as the kind-less fallback.
