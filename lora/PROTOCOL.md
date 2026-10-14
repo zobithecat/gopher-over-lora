@@ -13,7 +13,7 @@ only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change)
 one-frame unicast with an end-to-end receipt and up to three sends, on top of the
 flood — the first thing in this protocol that can say "it reached that person";
 §6 **directed forwarding**: a relay that has not heard the destination lately
-waits one slot and yields to one that has. No routing, no route discovery, no
+waits out the grid and yields to one that has. No routing, no route discovery, no
 change to the envelope)._
 
 **v1.26** — _2026-10-14 (§2 **SOS profile**: a last-resort PHY —
@@ -1223,12 +1223,14 @@ meaningful, and retransmission is the largest delivery lever this fleet has
 |-------|---------|
 | `dst` | routing id (§3) of the one node this is for. No wildcard — broadcast is L2's job |
 | `mid` | message id, **unique per sender**: base36 of a per-node counter, 1–4 chars, persisted so a reboot does not reuse a live id. Every retransmission of one message carries the **same `mid`** and a **new envelope `pktid`** |
-| `text` | ≤ **40 B** UTF-8, last field, may contain tabs; newlines `[NL]` as in L2. The frame stays under 60 B with the envelope — **one chunk, always**. Longer text is several `!MSG` with their own `mid`s (the app splits and shows them as one), or an L2 chat without a receipt |
+| `text` | ≤ **40 B** UTF-8, last field, may contain tabs; newlines `[NL]` as in L2. The line stays ≤ 60 B (§5's line budget; ≈ 73 B with the envelope, ≈ 0.48 s at SF9) — **one frame, always**. Longer text is several `!MSG` with their own `mid`s (the app splits and shows them as one), or an L2 chat without a receipt |
 
 **Sender.** Sends, then waits one round trip:
 
 ```
-rtt_max = 2 × (1 + 1.5 × R) × ToA_msg × 2  + 4 × ToA_msg         (there and back over two hops, plus the ACK hold)
+rtt_max = 2 × (2 + 4.5 × (2R − 1)) × ToA_msg + 4 × ToA_msg       (there and back over two hops on the
+                                                                 2R-slot directed grid of §6, plus the ACK hold;
+                                                                 R = 2 at 0.48 s ≈ 17 s)
 ```
 
 No `!ACK` by then → resend with the same `mid`, after a backoff of
@@ -1565,17 +1567,23 @@ neighbour table** (§5, `HB` at ttl 1 is direct range by construction):
 ```
 on a forwardable !MSG or !ACK with destination d:
   if d heard DIRECTLY within the last 10 min:   forward in own slot r        (as v1.26)
-  else:                                         forward in slot r + 1, and
-                                                cancel if any copy is overheard first
-                                                (no RSSI gate: any copy means someone
-                                                 nearer to d is carrying it)
+  else:                                         forward in slot r + R  — after the
+                                                whole grid, in its own unique slot
+                                                again — and cancel if any copy is
+                                                overheard first (no RSSI gate: any
+                                                copy means someone nearer to d is
+                                                carrying it)
 ```
 
-So the relay that can actually reach `d` goes first; a relay that cannot waits one
-slot and usually hears that it need not bother. Nothing is dropped on knowledge
-alone: a relay that has never heard `d` still forwards if nobody else does, which
-is the flood this rides on. `R` and the sender's pacing (§8) already budget the
-extra slot. `!ACK` is directed by the same rule toward the original sender.
+So every relay that can actually reach `d` goes in the first `R` slots and every
+relay that cannot goes in the next `R`, each still in a slot nobody else holds —
+`r + 1` would put a relay that has not heard `d` into the slot of the one that has,
+which is the 2026-10-13 collision with a new name. The waiting relay usually hears
+that it need not bother. Nothing is dropped on knowledge alone: a relay that has
+never heard `d` still forwards if nobody else does, which is the flood this rides
+on. The addressed grid is therefore `2R` slots wide; `!MSG` is one frame with a
+round-trip wait, so the only thing that budgets it is `rtt_max` above, not stream
+pacing. `!ACK` is directed by the same rule toward the original sender.
 `HB` ttl 1 and the neighbour table are the only state; a relay without the table
 (older firmware) forwards in its own slot as v1.26 and loses nothing but the
 saving.
@@ -1978,8 +1986,9 @@ only live in a superseded file stop being read.
   margin (v1.22) and shows each `(src, mid)` once; the sender retransmits with the
   same `mid` and a new `pktid` up to three sends, then reports *undelivered*.
   **§6 directed forwarding**: a relay forwards an addressed frame in its own slot if
-  it has heard the destination directly in the last 10 min, else one slot later and
-  only if no other copy was overheard. No envelope change, no routing, no route
+  it has heard the destination directly in the last 10 min, else in slot `r + R` —
+  after the whole grid, still a unique slot — and only if no other copy was
+  overheard. No envelope change, no routing, no route
   discovery — DOCTRINE D3/D4 stand: broadcast stays unacknowledged, routing (if
   ever) belongs to the fixed inter-floor backhaul. Why now: the 2026-10-13 run
   showed the fleet cannot tell "it reached that person" from "it was transmitted",
