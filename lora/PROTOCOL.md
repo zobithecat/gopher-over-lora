@@ -268,13 +268,23 @@ a node that did not switch is deaf and silent, and nobody can tell. So:
    `!EM` *sent on the SOS profile*, which restarts the hold on every node that hears
    it. `!EM … normal … 0` ends it early, by the same rule.
 2. A node that **missed the announce** finds the fleet anyway: while on the normal
-   profile an SX126x node runs a **CAD on the SOS parameters every 2 s** (≈ 70 ms at
-   SF12, a 3.5 % listening cost, and the only moments it cannot hear a normal frame).
-   SOS frames carry a 2.1 s preamble, so any SOS transmission in range is detected by
-   the next scan; on detection the node switches at once and holds for the default
-   `hold_min` (10), renewing on every SOS frame it hears. **The DX-LR02 AT modem has
-   no CAD** — vehicle pagers (`P01`–`P09`) switch only on an `!EM` they heard, and a
-   deployment that depends on them MUST send the announce three times.
+   profile an SX126x node runs a **CAD on the SOS parameters every 1.5 s** (≈ 70 ms at
+   SF12, a 4.7 % listening cost, and the only moments it cannot hear a normal frame).
+   SOS frames carry a 2.2 s preamble (64 + 4.25 symbols), so a scan always lands
+   inside one with ≥ 0.5 s to spare — at a 2 s period the margin would be 30 ms, which
+   the first bit of scheduling jitter eats. Any SOS transmission in range is detected
+   by the next scan; on detection the node switches at once and holds for the default
+   `hold_min` (10). **The hold is the same clock for both ways in**: it is renewed
+   only by an `!EM` heard on the SOS profile, never by `!SOS` or `HB` traffic —
+   otherwise a stuck or forged caller would hold the fleet for as long as its battery
+   lasts, and D6's 30-minute bound would be fiction. So a node that originates `!SOS`
+   **re-sends `!EM sos` on the SOS profile every `hold_min / 2`** while its alarm is
+   set; the fleet stays exactly as long as a live call keeps asking it to. **The
+   DX-LR02 AT modem has no CAD** — a DX-LR02 node (`F00`, §1; the `P00` of that era)
+   switches only on an `!EM` it heard, and may not be able to match this PHY at all
+   (its CR, preamble and CRC are modem-fixed, §2): such a node stays on the normal
+   profile and is simply absent. The vehicle pagers `P01`–`P09` are SX1262 (§3) and
+   scan like everyone else.
 3. On the SOS profile every node keeps its `(src,pktid)` dedup and ttl exactly as in
    §6/§7; nothing in the envelope changes. A node whose battery is below 10 % MAY
    skip relaying and only originate.
@@ -285,10 +295,15 @@ relays on the §6 grid, a call reaches hop 2 about `(1 + 1.5 × 2) × 5.4 × 2 �
 after it was sent, and the channel carries roughly one call a minute per originator.
 That is the design: one sentence, position, battery, repeated until someone comes.
 
-**Accepted risk (DOCTRINE D5).** `!EM` is unauthenticated: a forged one parks the
-fleet on the slow profile for `hold_min`. The bound is the hold itself — at most 30
-min, then every node reverts on its own clock — and the cost of being wrong is
-slowness, not silence.
+**Accepted risk (DOCTRINE D5, D6).** `!EM` is unauthenticated: a forged or mistaken
+one parks the fleet on the slow profile for `hold_min`, **and every node in it
+transmits at +22 dBm for that long with no emergency to justify it** — the
+necessity defence covers the person in danger, not a fleet tricked into joining.
+The bound is the hold itself — at most 30 min, then every node reverts on its own
+clock — and the cost of being wrong is slowness plus that regulatory exposure, not
+silence. A later revision MAY narrow the exposure by carrying only `!SOS`/`!EM`/`!AL`
+(and their forwards) at maximum power and `HB`/`!POS` at the legal limit; nothing
+in the frame set prevents it.
 
 ---
 
@@ -1141,9 +1156,9 @@ and the CSVs merge on `(run, seq)` into PDR, per-hop loss, latency and distance.
 |-------|---------|
 | `run` | run id, `[A-Za-z0-9]{1,8}`, shared by every phone in the test |
 | `seq` | 1, 2, 3 … within the run |
-| `ts` | sender's Unix seconds (empty if it has no clock) |
-| `lat`, `lon` | sender's fix, 5 decimals (empty = none) |
-| `pwr` | TX dBm the sender believes it used (empty = unknown) |
+| `ts` | sender's Unix seconds, `-` if it has no clock (every plane marks "unknown" with `-`, never an empty field — two adjacent tabs are the one thing a trimming parser mangles) |
+| `lat`, `lon` | sender's fix, 5 decimals, `-` = none |
+| `pwr` | TX dBm the sender believes it used, `-` = unknown |
 
 ttl 3, ≈ 45 B. A receiver that keeps a packet log records RSSI, SNR, raw ttl and its
 own position beside each one; a receiver that does not simply drops it, like any
@@ -1164,13 +1179,14 @@ node composes the line; the phone never emits a raw one.
 |-------|---------|
 | `id` | the person's node (§3) |
 | `alarm` | one letter per distress event on this node, `A`, `B` …; every retransmission of the same event carries the same letter, so a receiver shows one alarm, not one per copy |
-| `lat`, `lon` | 5 decimals, empty if unknown — a node without a fix still calls |
-| `batt` | percent, so the receiver knows how long the caller can keep calling |
+| `lat`, `lon` | 5 decimals, `-` if unknown — a node without a fix still calls |
+| `batt` | percent, `-` if unmeasured, so the receiver knows how long the caller can keep calling |
 | `text` | ≤ 20 B UTF-8, **last field**, may contain tabs. "TRAPPED 2F", "3 INJURED" — not a conversation |
 
 ttl 3, always. The originator **repeats the call every 60 s** while the alarm is set,
 each copy with a new `pktid`, offset into the minute by `FNV1a(id) mod 8 × ToA` so two
-callers in range of each other do not line up. Relays forward it on the §6 grid at
+callers in range of each other do not line up — and **re-sends `!EM sos` every
+`hold_min / 2`** (§2) so the fleet it is calling into does not revert under it. Relays forward it on the §6 grid at
 maximum power. There is no acknowledgement: the receiver that matters is a person
 with a phone, and the `alarm` letter plus the repetition is what lets that person
 know the caller is still there. On the normal profile the line is parsed and shown
@@ -1437,8 +1453,8 @@ fwd_at  = t_rx_end + 1.5 × ToA_rx × r          r = 0 … R−1, assigned, uniq
 at fwd_at:  LBT (CAD); busy → backoff ≤ ToA_rx/2, re-listen, give up at the next slot
 ```
 
-- **`r` is a deployment constant** carried in the relay's configuration (BLE
-  `SLOT`, the shell), like a PONG slot. Two forwarders in one slot are the 2026-10-13
+- **`r` is a deployment constant** carried in the relay's configuration (BLE_LINK
+  v1.5 `GRID <r> <R>`, the shell), like a PONG slot. Two forwarders in one slot are the 2026-10-13
   result again; a deployment MUST assign them before the walk, and the passive panel
   (`!RS` ids, §10) is how a phone checks the count it hears against `R`.
 - **Overhear suppression.** While waiting for its slot a relay keeps receiving. If a
@@ -1450,14 +1466,26 @@ at fwd_at:  LBT (CAD); busy → backoff ≤ ToA_rx/2, re-listen, give up at the 
   (§7) still drops the overheard copy itself; suppression is the one extra bit of
   state — "a forward is pending for this key".
 - **The sender's pacing must cover the grid.** With `R` forwarders a frame is on
-  the air `1 + 1.5 × R` times before the channel is clear for the next one, so §8's
-  stream gap becomes `gap ≥ ToA × (1 + 1.5 × R) × 1.3`. A sender that paces for one
+  the air `1 + 1.5 × R` times before the hop-1 channel is clear for the next one, so
+  §8's stream gap becomes `gap ≥ ToA × (1 + 1.5 × R) × 1.3` for a ttl-2 stream; a
+  ttl-3 stream whose hop-2 forwards must also land clear paces for the two-hop
+  bound below, `ToA × (2 + 4.5 × (R − 1)) × 1.3`. A sender that paces for one
   relay while two are deployed is what the three-frame probe looked like on
   2026-10-13: the second relay's forward landing on the sender's next chunk.
-- **Hop 2 is slotted too**: a frame that arrives already forwarded (ttl 2) is
-  scheduled by the same rule from its own `t_rx_end`, so the worst-case time for a
-  frame to cross two hops is `2 × (1 + 1.5 × R) × ToA`. That number is what the
-  deployment's `R` buys and costs; keep `R ≤ 4`.
+- **Hop 2 is slotted too, after the hop-1 grid.** A frame that arrives already
+  forwarded (ttl 2) cannot be scheduled from its own `t_rx_end` in slot `r` alone: a
+  slot-0 relay that missed the original and hears slot 1's forward would key up
+  while slot 2 is still transmitting the original — the 2026-10-13 collision again,
+  one hop later. So it first waits out the hop-1 slots that may still be pending:
+
+  ```
+  fwd_at  = t_rx_end + 1.5 × ToA_rx × (R − 1 + r)      ttl_arrived < RELAY_TTL_MESH
+  ```
+
+  which over-waits when the copy came from a late slot and is safe when it came
+  from slot 0. Worst-case time for a frame to cross two hops is then
+  `(2 + 4.5 × (R − 1)) × ToA`. That number is what the deployment's `R` buys and
+  costs; keep `R ≤ 4`.
 - A relay that is **not** in the grid (older firmware, `r` unset) forwards as before
   — slot 0, immediately after LBT. Mixed fleets degrade to today's behaviour, not
   below it.
