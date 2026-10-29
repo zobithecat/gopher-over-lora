@@ -9,7 +9,13 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.27** — _2026-10-14 (§5 **addressed messages** `!MSG` / `!ACK`:
+**Protocol version: v1.28** — _2026-10-29 (§2 **PHY CRC is per frame, not a flag
+day** — the explicit header carries the CRC-present bit; the DX-LR02 has `AT+CRC`
+after all, and `F00`, the last DX-LR02, now transmits with CRC. §6 **an endpoint
+may relay** when configured — what `P51`/`P52` already did on 2026-10-13, written
+down, with the DX-LR02 relay's two missing tools named)._
+
+**v1.27** — _2026-10-14 (§5 **addressed messages** `!MSG` / `!ACK`:
 one-frame unicast with an end-to-end receipt and up to three sends, on top of the
 flood — the first thing in this protocol that can say "it reached that person";
 §6 **directed forwarding**: a relay that has not heard the destination lately
@@ -106,7 +112,7 @@ any other in range; relays extend range by re-flooding.
 | `RAA` | Heltec WSV3 #1| ESP32-S3 + RadioLib SX1262 | pure relay               |
 | `RBB` | Heltec WSV3 #2| ESP32-S3 + RadioLib SX1262 | pure relay               |
 | `P10` | RPi + ME25LS02 anchor | ME25LS02 (own firmware, USB serial) | **edge router** — gopher news + `!SYS` fleet commands (`edged.py`) |
-| `F00` | fan controller | ESP32-C3 SuperMini + DX-LR02 (transparent UART) | endpoint (12V 4-pin PWM fan, `!FAN`/`!FS`/`!FO`/`!FH`) |
+| `F00` | fan controller | ESP32-C3 SuperMini + DX-LR02 (transparent UART) | endpoint (12V 4-pin PWM fan, `!FAN`/`!FS`/`!FO`/`!FH`) **+ relay** (§6, grid slot 1 of 2, `!RS`) |
 
 Further ME25LS02 **CS anchors** share the PHY and broadcast `!CS` distance
 reports; they are not enumerated here.
@@ -122,6 +128,10 @@ matches.
 exceptions, both opt-in observability: the `!RS` status beacon (v1.17) and a `PONG`
 to a Range `PING` (v1.21, §10). A node that builds a neighbour table from ordinary
 traffic never sees them — the T-Deck's Discovery app therefore lists endpoints only.
+This is a rule about the **relay class** (`R`, §3). An *endpoint* that also relays
+(§6, v1.28 — `F00`, and mask nodes with `RELAY` on) still originates under its own
+id as the endpoint it is, so it stays listable; what it forwards is exactly as
+unattributable as anything a pure relay forwards.
 
 **Which means no monitoring tool can list a relay either, and an empty relay row
 is not a fault.** This has cost time twice now, so it belongs in the spec rather
@@ -165,7 +175,7 @@ measurement. `ttl` now counts remaining transmissions on both planes.
 | coding rate | **4/6**              | RadioLib denom `6` (`RF_CR_DENOM`); DX-LR02/ToA index `2` (`RF_CR_INDEX`) |
 | sync word   | **0x12**             | LoRa "private" (RadioLib maps → 0x1424 on SX126x) |
 | preamble    | **8 symbols**        | |
-| CRC         | **OFF**              | matches the DX-LR02; see §9 |
+| CRC         | **ON** (transmit)    | per frame, **not a flag day** (below). DX-LR02: `AT+CRC1` + restart. Not yet on every node — see §9 |
 | TX power    | **+22 dBm**          | max; a node may lower it |
 | TCXO        | board-specific       | T-Deck 1.6 V; Heltec its own — **not** in lora_rf.h, passed per board |
 
@@ -181,6 +191,22 @@ is always coded at 4/8. A receiver therefore reads the CR out of each frame and
 decodes accordingly, so **coding rate is not a flag day**: one node may raise it
 alone, mixed traffic works, and the row is in the table to keep the fleet's
 airtime arithmetic aligned rather than because a mismatch causes deafness.
+
+**Neither is CRC, for the same reason** (v1.28). The explicit header also carries
+the **CRC-present** bit, so a receiver checks a payload CRC when the frame says it
+has one and skips the check when it says it has none — whatever the receiver's own
+setting, which only governs what it *transmits*. Enabling CRC is therefore one node
+at a time: each node that switches protects its own frames from then on, and nobody
+goes deaf. The T-Deck and pagers switched on 2026-09-14 (t-deck-os `c025ab7`);
+measured with the configurations crossed in both directions: the XIAO mask node
+`P50` transmits without CRC and the ME25LS02 `P10` with it (§9), and each has decoded
+the other's frames since 2026-10-06 (`P50`'s `!AIR`/`!TM`/`!POS` in the edge router's
+log; `P10`'s `PONG` logged at the XIAO `P51` on 2026-10-14). The 2026-10-28 `F00`
+(DX-LR02, `AT+CRC1`) ↔ `P10` test was meant as the crossed case but is not one —
+`P10` turned out to have been transmitting with CRC all along — so it shows the
+DX-LR02 exchanging CRC frames, not the cross. Treating CRC as a flag day (≤ v1.27) is
+what made the whole fleet wait on the DX-LR02.
+
 Every other row *is* fleet-wide and simultaneous, and the rest of this section
 is about those.
 
@@ -205,9 +231,11 @@ first, and the measurement has to survive the confounds:
    not anything either side changed. Run A-B-A-B in one sitting.
 3. **Separate the populations first.** Damage (a frame arrived and failed its
    check), loss (nothing arrived), and noise-locks (something arrived that was
-   never a frame — PHY CRC is off, and LoRa's explicit header has only a 4-bit
-   CRC, so roughly one false detection in sixteen is delivered as a random
-   payload). Summing them measures the band, not the change.
+   never a frame — LoRa's explicit header has only a 4-bit check, so roughly one
+   false detection in sixteen gets past it, and since its CRC-present bit is as
+   random as the rest, about half of those are delivered as a random payload with
+   no CRC to fail, on a CRC-enabled fleet too). Summing them measures the band,
+   not the change.
 4. **Agree a revert time before starting**, and revert on the clock rather than
    on judgement. Both ends switching back independently is the same flag day
    again, in the direction where nobody is watching.
@@ -288,9 +316,11 @@ a node that did not switch is deaf and silent, and nobody can tell. So:
    **re-sends `!EM sos` on the SOS profile every `hold_min / 2`** while its alarm is
    set; the fleet stays exactly as long as a live call keeps asking it to. **The
    DX-LR02 AT modem has no CAD** — a DX-LR02 node (`F00`, §1; the `P00` of that era)
-   switches only on an `!EM` it heard, and may not be able to match this PHY at all
-   (its CR, preamble and CRC are modem-fixed, §2): such a node stays on the normal
-   profile and is simply absent. The vehicle pagers `P01`–`P09` are SX1262 (§3) and
+   switches only on an `!EM` it heard, and cannot match this PHY completely: its
+   SF, CR and CRC **are** AT-settable (`AT+SF`/`AT+LEVEL`, `AT+CR`, `AT+CRC`, vendor
+   guide §5.5; v1.27 wrongly called them modem-fixed), but its **preamble is fixed
+   at 8 symbols** and there is no command for it, so it cannot transmit the 64-symbol
+   SOS preamble. Such a node stays on the normal profile and is simply absent. The vehicle pagers `P01`–`P09` are SX1262 (§3) and
    scan like everyone else.
 3. On the SOS profile every node keeps its `(src,pktid)` dedup and ttl exactly as in
    §6/§7; nothing in the envelope changes. A node whose battery is below 10 % MAY
@@ -341,7 +371,7 @@ routed — routing and dedup stay positional on the 3 chars.
 | **`P50`–`P5F`** | mask node, bench | XIAO nRF54L15 + gas sensor | as above | `P50` is the development board |
 | `P10`, `P11` | *also* edge-router anchors | ME25LS02 on the RPi / in the office | | `P10` is the §1 edge router's radio **and** a mask-class node: the class is the hardware, the role on the mesh is what runs on it |
 | `E00`–`EFF` | edge router | RPi + modem | `!RB`, news/books/alerts | |
-| `F00`–`FFF` | fan controller | XIAO ESP32S3 + Wio-SX1262 | `!FS` | |
+| `F00`–`FFF` | fan controller | ESP32-C3 SuperMini + DX-LR02 (`F00`); XIAO ESP32S3 + Wio-SX1262 also fits the class | `!FS`, `!RS` when relaying | mains-powered and fixed, so a natural relay site (§6) |
 | `R00`–`RFF` | relay | Heltec WSV3 | (`!RS`, opt-in) | originates nothing else (§1) |
 
 **Rules.**
@@ -394,8 +424,11 @@ src matches [A-Z][0-9A-F]{2}         # exactly 3 chars
 Without the ttl bound a corrupted hop count floods the mesh until dedup happens to
 stop it — accidental defence, not designed defence. This is **grammar validation,
 not a checksum**: per-frame integrity belongs to the PHY CRC (DOCTRINE D2), which
-stays off until the DX-LR02 retires. Damage *inside* a frame is therefore
-undetected today; document content is covered end-to-end by `!GR` (§5) instead.
+each node enables for its own frames (§2, v1.28). Damage *inside* a frame from a
+node that has not switched yet is still undetected; document content is covered
+end-to-end by `!GR` (§5) either way. The grammar check stays even on an all-CRC
+fleet: a noise lock that passes the header's 4-bit check reads a random
+CRC-present bit, and half the time that bit says "no CRC".
 
 **Line terminator.** A receiver MUST strip trailing `CR`, `LF` and `NUL` from a
 frame before parsing it. A sender SHOULD NOT append one — but both kinds are on
@@ -1464,7 +1497,7 @@ a receiver both implement it.
 | `P00` pager | L0/L1/L2 | **RX** — announce/headline callbacks | — | — | planned | — |
 | `P10` edge router | sender side | **TX** — broadcasts the menu | **RX** (v1.8 WP2) | **TX** — serves the stream | **TX** — issues alerts | **TX** — `rpi3-lora-edge-router` serves the shelf |
 | `RAA`/`RBB` relays | payload opaque — forwarded by `ttl`, never parsed | | | | | |
-| `F00` fan controller | L0/L1 (no L2 chat) | drops | drops | drops | consumes `!FAN` (`SET`/`GET`/`OTA`/`HUNT`), emits `!FS`/`!FO`/`!FH` | drops |
+| `F00` fan controller | L0/L1 (no L2 chat) — and **forwards** (§6 grid + directed, v1.28) | drops | drops | drops | consumes `!FAN` (`SET`/`GET`/`OTA`/`HUNT`), emits `!FS`/`!FO`/`!FH`, `!RS` every 300 s | drops |
 
 Pager support lives in `pager-lora-qwerty/lora.cpp`. Anything marked WP2 is specified
 here and awaiting the router; endpoints keep transmitting meanwhile because unknown
@@ -1491,8 +1524,13 @@ RX first, TX second — same play as the relay-layer rollout:
 | `RELAY_TTL_MESH`  | 3 | yes — **up to 2 relay hops** |
 
 A relay (Heltec) forwards `ttl−1`, and **only when `ttl > 1`**, preserving
-`src`+`pktid`. Endpoints (`TFF`/`P00`/`P10`) do **not** relay — they only originate
-and receive. Relay loop for each received line:
+`src`+`pktid`. An endpoint does not relay **unless configured to** (v1.28): a
+mains-powered, fixed endpoint is a natural forwarder, and mask nodes already relay
+with BLE_LINK `RELAY` on (`P51`/`P52`, the 2026-10-13 measurement below). A relaying
+endpoint runs the same loop, grid and directed rules as a pure relay, takes a grid
+slot like one, and MAY emit `!RS`; it keeps originating its own traffic. `TFF`,
+`P00` and `P10` do not relay; `F00` does (slot 1 of 2 in the current deployment,
+with the pre-grid `RBB` effectively slot 0). Relay loop for each received line:
 
 ```
 if !startsWith("R|"):        drop            # corruption (§9)
@@ -1556,6 +1594,16 @@ at fwd_at:  LBT (CAD); busy → backoff ≤ ToA_rx/2, re-listen, give up at the 
 - A relay that is **not** in the grid (older firmware, `r` unset) forwards as before
   — slot 0, immediately after LBT. Mixed fleets degrade to today's behaviour, not
   below it.
+- **A DX-LR02 forwarder lacks two of the tools above** (v1.28, `F00`). The AT modem
+  has **no CAD**, so it cannot listen before its slot: the slot assignment is its
+  only collision avoidance, which makes a unique `r` mandatory for it rather than
+  advisable. And it reports **no per-packet RSSI** on the transparent UART, so the
+  ≥ −90 dBm overhear test cannot be evaluated: such a relay **never cancels on an
+  overheard lower-ttl copy** — cancelling on a weak, distant copy would shrink
+  coverage, which is the failure the RSSI gate exists to prevent, while not
+  cancelling costs only the slot. The v1.27 directed wait needs no RSSI (any copy
+  cancels) and applies unchanged. Its timing reference is the end of the UART idle
+  gap (§4, ~20 ms after the radio's RX end), negligible against a 1.5 × ToA slot.
 
 ### Directed forwarding for addressed frames  (v1.27)
 
@@ -1840,9 +1888,32 @@ either case: the retune is sub-millisecond but the rendezvous is a clock-sync
 problem, and it makes the one parameter whose mismatch is silent — §2 —
 dynamic.
 
-## 9. Corruption handling (CRC off)
+## 9. Corruption handling (CRC per node)
 
-CRC is **off**, so a collided/garbled packet is **not** rejected by the PHY. All
+**State as of v1.28.** PHY CRC is enabled one node at a time (§2) and the fleet is
+partway through. Transmitting **with** CRC: `TFF` and the pagers (2026-09-14), `F00`
+(2026-10-28, `AT+CRC1`), and — unintentionally, since their first Zephyr build
+(2026-08) — the ME25LS02 anchors `P10`–`P17` (BLE_6_lora_combo): Zephyr's
+`lora_modem_config` enables CRC unless `packet_crc_disable` is set, that firmware
+never sets it, and its `RF_CRC_ON false` only feeds the airtime formula, which
+therefore under-counts each of its frames by the 2 CRC bytes. Still **without**: the
+XIAO mask nodes `P50`–`P5F` (BLE_6_lora_combo-seeeed, which does set
+`packet_crc_disable = !RF_CRC_ON`) and `RAA`/`RBB` (heltec-relay). Their sources give
+one reason — *"off until the DX-LR02 retires"* — and that reason is gone: the
+DX-LR02 can set CRC, `F00` was the last DX-LR02 and has, and CRC was never a flag
+day anyway (the anchors have been the unplanned proof for two months). Each can
+switch with a reflash of that node alone.
+
+**Swapping a DX-LR02 module.** The module keeps LEVEL and CRC in its own flash, and
+a replacement arrives at factory values — LEVEL 0 (**SF12**) and CRC off — so it is
+silently deaf to the SF9 mesh. A host that records "already configured" for itself
+must re-apply on a swap (`F00`: serial `k`, which re-runs the AT session and checks
+`AT+CRC` back). Measured 2026-10-29: the second `F00` module reported nothing heard
+until re-configured.
+
+The rest of this section describes frames from nodes that have not switched.
+
+Without CRC a collided/garbled packet is **not** rejected by the PHY. All
 real traffic is `R|`-wrapped, therefore any received line that is **not** a valid
 `R|` frame is **dropped** in `*_rx_dispatch` (else a mangled relayed copy pollutes
 the `[SOF]..[EOF]` frame), and since v1.8 the ttl/src grammar check of §4 rejects a
@@ -1853,10 +1924,12 @@ typically a symbol burst in the middle of a packet, so **a frame with an intact 
 and a corrupted middle passes as valid**. A damaged `pktid` changes dedup identity;
 damaged L2 chunk text is appended to a chat message unnoticed. Frame-level integrity
 is deliberately left to the PHY CRC (DOCTRINE D2) rather than re-implemented in the
-application layer; it is switched on in v2.0 with the DX-LR02's retirement, and the
-deadline is **before mask leaves ship in volume** — a PHY flag-day is impossible once
-hundreds of nodes are deployed. Until then, `!GR`'s document crc32 (§5) is the
-integrity guarantee that actually matters for content.
+application layer. The ≤ v1.27 plan put it in a v2.0 flag day with the DX-LR02's
+retirement; there is no flag day (§2), so what remains of D2's deadline is
+practical — **every transmitter switched before mask leaves ship in volume**, since
+reflashing hundreds of deployed nodes is the cost, not deafness. Until a node has
+switched, `!GR`'s document crc32 (§5) is the integrity guarantee that actually
+matters for its content.
 
 ---
 
@@ -1956,7 +2029,8 @@ Written down here rather than left in the historical document, because limits th
 only live in a superseded file stop being read.
 
 **Undetected today**
-- Frame-internal corruption (§9) — PHY CRC is off until v2.0.
+- Frame-internal corruption (§9) — in frames from nodes that still transmit without
+  PHY CRC (the XIAO mask nodes `P50`–`P5F` and `RAA`/`RBB` as of v1.28).
 - Chat (L2) chunk reordering when direct and relayed paths are both alive; `!GD`
   solved this with explicit `i`/`n`, the chat path has not adopted it yet. Since
   v1.27 the acknowledged path is `!MSG` (one frame, no chunks); L2 chat stays the
@@ -1980,6 +2054,33 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.28 · 2026-10-29** — **§2 PHY CRC is per frame, not a flag day; §6 an
+  endpoint may relay.** The spec had CRC **off** fleet-wide, pinned to the DX-LR02
+  and scheduled for a v2.0 flag day at its retirement (§9, DOCTRINE D2). Two of
+  those premises were wrong. *CRC is not a flag day*: the explicit header carries
+  the CRC-present bit, so receivers check per frame whatever their own setting —
+  the code knew this from 2026-09-14 (t-deck-os `c025ab7`, T-Deck and pagers
+  switched), the spec never caught up. *The DX-LR02 is not modem-fixed*: the vendor
+  guide (§5.5) has `AT+CRC`, `AT+CR` and `AT+SF`; only the preamble (8) and the
+  absence of CAD are fixed. Crossed configurations work in both directions: the
+  XIAO `P50` (CRC off) and the ME25LS02 `P10` (CRC on — see below) have exchanged
+  frames daily since 2026-10-06; `F00` (DX-LR02, `AT+CRC1`, verified by `AT+CRC`
+  read-back) and `P10` exchange frames since 2026-10-28. So `F00`, the last DX-LR02,
+  now transmits with CRC. Found while writing this: the ME25LS02 anchors `P10`–`P17`
+  have transmitted with CRC since 2026-08 by Zephyr's default (their `RF_CRC_ON
+  false` only fed the airtime formula). The stated blocker for the XIAO mask nodes and
+  `RAA`/`RBB` (*"off until the DX-LR02 retires"*) is gone; each switches with its own
+  reflash.
+  §9 records who has and has not, and that a **swapped DX-LR02 module arrives at
+  SF12 / CRC off** and is silently deaf until re-configured (seen 2026-10-29).
+  **§6** stops saying endpoints never relay — mask nodes already did with BLE_LINK
+  `RELAY` (`P51`/`P52`, 2026-10-13). A configured endpoint relays under the same
+  loop, grid and directed rules, takes a slot, may emit `!RS`, and stays listable
+  because it originates as an endpoint (§1 now scopes "relays originate nothing"
+  to class `R`). `F00` relays in slot 1 of 2. A **DX-LR02 forwarder** has no CAD
+  (so its slot is its only collision avoidance) and no per-packet RSSI (so it never
+  cancels on an overheard lower-ttl copy; the directed wait, which needs no RSSI,
+  is unchanged). Additive and backward compatible: minor.
 - **v1.27 · 2026-10-14** — **§5 addressed messages `!MSG` / `!ACK`**: one-frame
   unicast (`dst`, per-sender `mid`, ≤ 40 B text) with an end-to-end receipt; the
   destination acknowledges every copy after the §8 hold with a ttl that honours link
