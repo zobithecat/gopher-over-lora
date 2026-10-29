@@ -198,11 +198,14 @@ has one and skips the check when it says it has none — whatever the receiver's
 setting, which only governs what it *transmits*. Enabling CRC is therefore one node
 at a time: each node that switches protects its own frames from then on, and nobody
 goes deaf. The T-Deck and pagers switched on 2026-09-14 (t-deck-os `c025ab7`);
-measured on 2026-10-28 with the configurations deliberately crossed — `F00`
-transmitting with CRC (DX-LR02, `AT+CRC1`) received by `P10` configured CRC off, and
-`P10` transmitting without CRC received by `F00` configured CRC on — both directions
-worked. Treating CRC as a flag day (≤ v1.27) is what made the whole fleet wait on
-the DX-LR02.
+measured with the configurations crossed in both directions: the XIAO mask node
+`P50` transmits without CRC and the ME25LS02 `P10` with it (§9), and each has decoded
+the other's frames since 2026-10-06 (`P50`'s `!AIR`/`!TM`/`!POS` in the edge router's
+log; `P10`'s `PONG` logged at the XIAO `P51` on 2026-10-14). The 2026-10-28 `F00`
+(DX-LR02, `AT+CRC1`) ↔ `P10` test was meant as the crossed case but is not one —
+`P10` turned out to have been transmitting with CRC all along — so it shows the
+DX-LR02 exchanging CRC frames, not the cross. Treating CRC as a flag day (≤ v1.27) is
+what made the whole fleet wait on the DX-LR02.
 
 Every other row *is* fleet-wide and simultaneous, and the rest of this section
 is about those.
@@ -1889,11 +1892,17 @@ dynamic.
 
 **State as of v1.28.** PHY CRC is enabled one node at a time (§2) and the fleet is
 partway through. Transmitting **with** CRC: `TFF` and the pagers (2026-09-14), `F00`
-(2026-10-28, `AT+CRC1`). Still **without**: `P10`/`P11` and the mask nodes
-(BLE_6_lora_combo, `RF_CRC_ON false`) and `RAA`/`RBB` (heltec-relay). Their sources
-give one reason — *"off until the DX-LR02 retires"* — and that reason is gone: the
+(2026-10-28, `AT+CRC1`), and — unintentionally, since their first Zephyr build
+(2026-08) — the ME25LS02 anchors `P10`–`P17` (BLE_6_lora_combo): Zephyr's
+`lora_modem_config` enables CRC unless `packet_crc_disable` is set, that firmware
+never sets it, and its `RF_CRC_ON false` only feeds the airtime formula, which
+therefore under-counts each of its frames by the 2 CRC bytes. Still **without**: the
+XIAO mask nodes `P50`–`P5F` (BLE_6_lora_combo-seeeed, which does set
+`packet_crc_disable = !RF_CRC_ON`) and `RAA`/`RBB` (heltec-relay). Their sources give
+one reason — *"off until the DX-LR02 retires"* — and that reason is gone: the
 DX-LR02 can set CRC, `F00` was the last DX-LR02 and has, and CRC was never a flag
-day anyway. Each can switch with a reflash of that node alone.
+day anyway (the anchors have been the unplanned proof for two months). Each can
+switch with a reflash of that node alone.
 
 **Swapping a DX-LR02 module.** The module keeps LEVEL and CRC in its own flash, and
 a replacement arrives at factory values — LEVEL 0 (**SF12**) and CRC off — so it is
@@ -2021,7 +2030,7 @@ only live in a superseded file stop being read.
 
 **Undetected today**
 - Frame-internal corruption (§9) — in frames from nodes that still transmit without
-  PHY CRC (`P10`/`P11`, mask nodes, `RAA`/`RBB` as of v1.28).
+  PHY CRC (the XIAO mask nodes `P50`–`P5F` and `RAA`/`RBB` as of v1.28).
 - Chat (L2) chunk reordering when direct and relayed paths are both alive; `!GD`
   solved this with explicit `i`/`n`, the chat path has not adopted it yet. Since
   v1.27 the acknowledged path is `!MSG` (one frame, no chunks); L2 chat stays the
@@ -2053,11 +2062,15 @@ only live in a superseded file stop being read.
   the code knew this from 2026-09-14 (t-deck-os `c025ab7`, T-Deck and pagers
   switched), the spec never caught up. *The DX-LR02 is not modem-fixed*: the vendor
   guide (§5.5) has `AT+CRC`, `AT+CR` and `AT+SF`; only the preamble (8) and the
-  absence of CAD are fixed. Measured 2026-10-28 with configurations crossed — `F00`
-  (DX-LR02, `AT+CRC1`, verified by `AT+CRC` read-back) received by `P10` configured
-  CRC off, and the reverse — both directions worked. So `F00`, the last DX-LR02,
-  now transmits with CRC, and the stated blocker for `P10`/mask nodes/`RAA`/`RBB`
-  (*"off until the DX-LR02 retires"*) is gone; each switches with its own reflash.
+  absence of CAD are fixed. Crossed configurations work in both directions: the
+  XIAO `P50` (CRC off) and the ME25LS02 `P10` (CRC on — see below) have exchanged
+  frames daily since 2026-10-06; `F00` (DX-LR02, `AT+CRC1`, verified by `AT+CRC`
+  read-back) and `P10` exchange frames since 2026-10-28. So `F00`, the last DX-LR02,
+  now transmits with CRC. Found while writing this: the ME25LS02 anchors `P10`–`P17`
+  have transmitted with CRC since 2026-08 by Zephyr's default (their `RF_CRC_ON
+  false` only fed the airtime formula). The stated blocker for the XIAO mask nodes and
+  `RAA`/`RBB` (*"off until the DX-LR02 retires"*) is gone; each switches with its own
+  reflash.
   §9 records who has and has not, and that a **swapped DX-LR02 module arrives at
   SF12 / CRC off** and is silently deaf until re-configured (seen 2026-10-29).
   **§6** stops saying endpoints never relay — mask nodes already did with BLE_LINK
