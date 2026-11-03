@@ -1,4 +1,4 @@
-# BLE link — phone ↔ LoRa node  (v1.6)
+# BLE link — phone ↔ LoRa node  (v1.7)
 
 > **Status: current-state spec through v1.4 (what the firmware does today, 2026-10-12).
 > v1.5 — the field-test and emergency verbs (`PING`, `TX`, `GRID`, `PWR`, `EM`, `SOS`)
@@ -237,7 +237,7 @@ a client MUST use `now − age` as the event time, never the receive time.
 
 | `t` | when | fields |
 |---|---|---|
-| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent), `air` (the XIAO nRF54L15 combo node) or `anchor` (an ME25LS02 Channel Sounding anchor / mask node, BLE v1.3). A client that knows no other value falls back to `vehicle`. (v1.5) `slot` `fwd_n` (§6 grid, `null` = not a forwarder / unset) · `pwr_max` dBm the module can do · `sos` (bool — implements the SOS profile and the CAD rendezvous; `false` on a DX-LR02 node, whose modem has no CAD and may not be able to match the SOS PHY at all — PROTOCOL §2) · (v1.6) `amsg` (bool — implements `!MSG` / `!ACK`; a phone offers the addressed send only when true) |
+| `hello` | on subscribe, after `ID` | `id` (routing id) · `name` (display id) · `fw` · `proto` (PROTOCOL.md version the firmware implements) · `freq` MHz · `sf` · `dbm` · `bcn_s` parked beacon period · `warn_c` overheat threshold · `sleep_s` sleep wake period (0 = sleep disabled) · **`kind`** (BLE v1.1) — which dashboard this node wants: `vehicle` (the pager; also the meaning when the key is absent), `air` (the XIAO nRF54L15 combo node) or `anchor` (an ME25LS02 Channel Sounding anchor / mask node, BLE v1.3); (v1.7) `fan` (a fan controller, PROTOCOL §3 `F`) or `relay` (a class-`R` relay with BLE, `R11` — no fan keys in `st`, and `BCN`/`PING`/`MSG` answer `err` because a relay originates nothing). A client that knows no other value falls back to `vehicle`. (v1.5) `slot` `fwd_n` (§6 grid, `null` = not a forwarder / unset) · `pwr_max` dBm the module can do · `sos` (bool — implements the SOS profile and the CAD rendezvous; `false` on a DX-LR02 node, whose modem has no CAD and may not be able to match the SOS PHY at all — PROTOCOL §2) · (v1.6) `amsg` (bool — implements `!MSG` / `!ACK`; a phone offers the addressed send only when true) |
 | `st` | on subscribe, then every **5 s** | `parked` · `sensor` (`SHT3x`/`BME280`/`BMP3xx`/`none`) · `temp` · `hum` · `hpa` · `hot` · `vbat` mV · `bpct` % · `blow` battery-low · `up` s · `awake` s until sleep (`null` driving / disabled) · `nodes` · `link` (heard anything in 3 min) · `radio` (0 OK, else `radio.begin()` error) · `rssi` last rx · `rx` `dup` `bad` `tx` `lbt` counters · `bcn_n` · `bcn_in` s to next beacon (`null` = off) · (v1.5) `profile` (`normal` \| `sos`) · `profile_left_s` (`null` on normal) · `sos` (the active alarm letter this node is calling with, or `null`) · `pwr` dBm in use · (v1.6) `pend` addressed messages still waiting for a receipt |
 | `nodes` | on subscribe, and whenever the table changes | `n` — the count of `node` objects that follow. **The phone replaces its table only after it has received all `n`**, so a partial update never shows as a shrunken list |
 | `node` | ×`n` after `nodes` | `id` · `name` (from HB, `""` if none) · `last` (last frame type: `HB` `PING` `PONG` `TEXT` or an L1 type) · `it` (last **status** L1 type: `RB` `RS` `CAR` `FS` `CS`, or `""`) · `info` (that L1's args, verbatim, tab-separated, ≤ 64 B) · `rssi` `snr` (last **direct** frame; `null` if only ever relayed) · `prssi` (what *they* heard *us* at, from their HB) · `hops` (`0` direct, `1`, `2`, `-1` unknown) · `age` s since last frame · `frames` |
@@ -392,6 +392,10 @@ unknown keys, unknown `t`, unknown Control verbs are ignored.
 
 ### Changelog
 
+- **BLE v1.7 · 2026-11-03** — `hello.kind` values `fan` (`F00`, sent since its
+  Profile B but never listed) and `relay` (`R11`, PROTOCOL v1.29). A client that
+  knows neither still falls back to `vehicle`, which draws the wrong cards but
+  breaks nothing.
 - **BLE v1.6 · 2026-10-14** — Addressed messages for PROTOCOL v1.27: `MSG @<dst> <text>`
   (≤ 40 B, one `!MSG` frame, up to three sends by the node), `MSG @cancel <mid>`;
   `t:"msg"` gains `dst` `mid` `tries` `state` (`sent` → `acked` \| `undelivered`) and
