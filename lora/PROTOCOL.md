@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.28** — _2026-10-29 (§2 **PHY CRC is per frame, not a flag
+**Protocol version: v1.29** — _2026-11-03 (§1/§3 **`R11`, a DX-LR02 pure relay**:
+class `R` is the role, not the Heltec — an ESP32-C3 SuperMini + DX-LR02 on a solar
+panel, fan code compiled out, grid slot 2 of 3 next to `F00`'s 1. No wire change)._
+
+**v1.28** — _2026-10-29 (§2 **PHY CRC is per frame, not a flag
 day** — the explicit header carries the CRC-present bit; the DX-LR02 has `AT+CRC`
 after all, and `F00`, the last DX-LR02, now transmits with CRC. §6 **an endpoint
 may relay** when configured — what `P51`/`P52` already did on 2026-10-13, written
@@ -111,8 +115,9 @@ any other in range; relays extend range by re-flooding.
 | `P00` | pager         | ESP32-C3 + **DX-LR02** UART modem | endpoint (BLE keyboard)  |
 | `RAA` | Heltec WSV3 #1| ESP32-S3 + RadioLib SX1262 | pure relay               |
 | `RBB` | Heltec WSV3 #2| ESP32-S3 + RadioLib SX1262 | pure relay               |
+| `R11` | solar relay   | ESP32-C3 SuperMini + DX-LR02 (transparent UART) | pure relay (§6, grid slot 2 of 3, `!RS`; lora-fan-control `NODE_UNIT=1`) |
 | `P10` | RPi + ME25LS02 anchor | ME25LS02 (own firmware, USB serial) | **edge router** — gopher news + `!SYS` fleet commands (`edged.py`) |
-| `F00` | fan controller | ESP32-C3 SuperMini + DX-LR02 (transparent UART) | endpoint (12V 4-pin PWM fan, `!FAN`/`!FS`/`!FO`/`!FH`) **+ relay** (§6, grid slot 1 of 2, `!RS`) |
+| `F00` | fan controller | ESP32-C3 SuperMini + DX-LR02 (transparent UART) | endpoint (12V 4-pin PWM fan, `!FAN`/`!FS`/`!FO`/`!FH`) **+ relay** (§6, grid slot 1 of 3, `!RS`) |
 
 Further ME25LS02 **CS anchors** share the PHY and broadcast `!CS` distance
 reports; they are not enumerated here.
@@ -123,7 +128,7 @@ runs its own firmware, driven over USB serial by `edged.py`; the T-Deck and the 
 Heltecs drive the SX1262 directly via RadioLib. They interoperate because the PHY
 matches.
 
-**Relays originate nothing.** `RAA`/`RBB` only re-flood other nodes' packets
+**Relays originate nothing.** `RAA`/`RBB`/`R11` only re-flood other nodes' packets
 (`src`/`pktid` preserved) and never transmit under their own id — with exactly two
 exceptions, both opt-in observability: the `!RS` status beacon (v1.17) and a `PONG`
 to a Range `PING` (v1.21, §10). A node that builds a neighbour table from ordinary
@@ -372,7 +377,7 @@ routed — routing and dedup stay positional on the 3 chars.
 | `P10`, `P11` | *also* edge-router anchors | ME25LS02 on the RPi / in the office | | `P10` is the §1 edge router's radio **and** a mask-class node: the class is the hardware, the role on the mesh is what runs on it |
 | `E00`–`EFF` | edge router | RPi + modem | `!RB`, news/books/alerts | |
 | `F00`–`FFF` | fan controller | ESP32-C3 SuperMini + DX-LR02 (`F00`); XIAO ESP32S3 + Wio-SX1262 also fits the class | `!FS`, `!RS` when relaying | mains-powered and fixed, so a natural relay site (§6) |
-| `R00`–`RFF` | relay | Heltec WSV3 | (`!RS`, opt-in) | originates nothing else (§1) |
+| `R00`–`RFF` | relay | Heltec WSV3 (`RAA`/`RBB`); ESP32-C3 SuperMini + DX-LR02 (`R11`) | (`!RS`, opt-in) | originates nothing else (§1). A DX-LR02 relay has no CAD and no per-packet RSSI (§6); `R11` has BLE (Profile B, `kind = relay`) and refuses originating verbs over it |
 
 **Rules.**
 
@@ -976,7 +981,7 @@ honestly.
 
 | field | meaning |
 |-------|---------|
-| `id` | the relay's 3-char routing id (`RAA`/`RBB`) — the *only* frame in which a relay's own id appears |
+| `id` | the relay's 3-char routing id (`RAA`/`RBB`/`R11`, or a relaying endpoint's own, `F00`) — the *only* frame in which a relay's own id appears |
 | `up_s` | seconds since boot. A counter that resets is a relay that rebooted, which is the failure worth seeing |
 | `heard` | envelopes parsed since boot |
 | `fwd` | frames re-transmitted since boot |
@@ -1496,7 +1501,7 @@ a receiver both implement it.
 | `TFF` T-Deck | L0/L1/L2 | **RX** — News list, chime, TTS read-out | **TX** — Refresh + once on an empty inbox | **TX** request · **RX** stream (v1.8: repair) | **RX** — hijack + chime + speech | **RX** — ebook app (catalog, paged reader, `!BN` repair) |
 | `P00` pager | L0/L1/L2 | **RX** — announce/headline callbacks | — | — | planned | — |
 | `P10` edge router | sender side | **TX** — broadcasts the menu | **RX** (v1.8 WP2) | **TX** — serves the stream | **TX** — issues alerts | **TX** — `rpi3-lora-edge-router` serves the shelf |
-| `RAA`/`RBB` relays | payload opaque — forwarded by `ttl`, never parsed | | | | | |
+| `RAA`/`RBB`/`R11` relays | payload opaque — forwarded by `ttl`, never parsed | | | | | |
 | `F00` fan controller | L0/L1 (no L2 chat) — and **forwards** (§6 grid + directed, v1.28) | drops | drops | drops | consumes `!FAN` (`SET`/`GET`/`OTA`/`HUNT`), emits `!FS`/`!FO`/`!FH`, `!RS` every 300 s | drops |
 
 Pager support lives in `pager-lora-qwerty/lora.cpp`. Anything marked WP2 is specified
@@ -1523,14 +1528,14 @@ RX first, TX second — same play as the relay-layer rollout:
 | `RELAY_TTL_LOCAL` | 1 | no |
 | `RELAY_TTL_MESH`  | 3 | yes — **up to 2 relay hops** |
 
-A relay (Heltec) forwards `ttl−1`, and **only when `ttl > 1`**, preserving
+A relay (class `R`) forwards `ttl−1`, and **only when `ttl > 1`**, preserving
 `src`+`pktid`. An endpoint does not relay **unless configured to** (v1.28): a
 mains-powered, fixed endpoint is a natural forwarder, and mask nodes already relay
 with BLE_LINK `RELAY` on (`P51`/`P52`, the 2026-10-13 measurement below). A relaying
 endpoint runs the same loop, grid and directed rules as a pure relay, takes a grid
 slot like one, and MAY emit `!RS`; it keeps originating its own traffic. `TFF`,
-`P00` and `P10` do not relay; `F00` does (slot 1 of 2 in the current deployment,
-with the pre-grid `RBB` effectively slot 0). Relay loop for each received line:
+`P00` and `P10` do not relay; `F00` does (slot 1 of 3 in the current deployment,
+`R11` holds slot 2, and the pre-grid `RBB` is effectively slot 0). Relay loop for each received line:
 
 ```
 if !startsWith("R|"):        drop            # corruption (§9)
@@ -1892,7 +1897,7 @@ dynamic.
 
 **State as of v1.28.** PHY CRC is enabled one node at a time (§2) and the fleet is
 partway through. Transmitting **with** CRC: `TFF` and the pagers (2026-09-14), `F00`
-(2026-10-28, `AT+CRC1`), and — unintentionally, since their first Zephyr build
+(2026-10-28, `AT+CRC1`), `R11` (2026-11-03, `AT+CRC1`), and — unintentionally, since their first Zephyr build
 (2026-08) — the ME25LS02 anchors `P10`–`P17` (BLE_6_lora_combo): Zephyr's
 `lora_modem_config` enables CRC unless `packet_crc_disable` is set, that firmware
 never sets it, and its `RF_CRC_ON false` only feeds the airtime formula, which
@@ -1900,7 +1905,7 @@ therefore under-counts each of its frames by the 2 CRC bytes. Still **without**:
 XIAO mask nodes `P50`–`P5F` (BLE_6_lora_combo-seeeed, which does set
 `packet_crc_disable = !RF_CRC_ON`) and `RAA`/`RBB` (heltec-relay). Their sources give
 one reason — *"off until the DX-LR02 retires"* — and that reason is gone: the
-DX-LR02 can set CRC, `F00` was the last DX-LR02 and has, and CRC was never a flag
+DX-LR02 can set CRC, both DX-LR02 nodes (`F00`, `R11`) have, and CRC was never a flag
 day anyway (the anchors have been the unplanned proof for two months). Each can
 switch with a reflash of that node alone.
 
@@ -2054,6 +2059,15 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.29 · 2026-11-03** — **§1/§3 `R11`, a DX-LR02 pure relay.** The old second
+  `F00`-class board (`F01`) is now a solar-powered class-`R` relay: the same
+  lora-fan-control firmware built with `NODE_UNIT=1`, fan, buzzer, OTA, chat and
+  `!FS` compiled out, `!RS` every 300 s and a `PONG` to a broadcast `PING` its only
+  frames under its own id (§1's two exceptions). The §3 `R` row no longer names
+  only the Heltec. Grid: `R = 3`, `F00` slot 1, `R11` slot 2, `RBB` (pre-grid)
+  effectively 0. `R11` transmits with CRC (§9). Like `F00` it is a **DX-LR02
+  forwarder** (v1.28: no CAD, no overhear cancel), so its slot is its only
+  collision avoidance. Roster only, no wire change: minor.
 - **v1.28 · 2026-10-29** — **§2 PHY CRC is per frame, not a flag day; §6 an
   endpoint may relay.** The spec had CRC **off** fleet-wide, pinned to the DX-LR02
   and scheduled for a v2.0 flag day at its retirement (§9, DOCTRINE D2). Two of
