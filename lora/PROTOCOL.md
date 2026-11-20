@@ -386,8 +386,30 @@ dBm on the scale of the T-Deck's own setting, offset +51.3 dB, i.e. upper bounds
 
 One DX-LR03 unit, firmware V2.3.3, USB 5 V. Steps differ by ≤ 0.1 dB between
 captures. The legal profile on a DX-LR03 is **step 3** (≤ 11.7 dBm conducted,
-so ≤ 13.7 dBm EIRP with a 2 dBi antenna); avoid step 16. Not yet measured: the
-DX-LR02, the Heltec, the Wio-SX1262, and any node on battery.
+so ≤ 13.7 dBm EIRP with a 2 dBi antenna); avoid step 16.
+
+| DX-LR02 `AT+POWE` | dBm | | `AT+POWE` | dBm | | `AT+POWE` | dBm |
+|---|---|---|---|---|---|---|---|
+| 0 | −2.1 | | 8 | 5.8 | | 16 | 13.6 |
+| 1 | −2.2 | | 9 | 6.9 | | 17 | 14.9 |
+| 2 | −2.7 | | 10 | 7.8 | | 18 | 16.4 |
+| **3** | **−3.4** (lowest) | | 11 | 8.6 | | 19 | 17.7 |
+| 4 | 2.0 | | 12 | 9.5 | | 20 | 18.9 |
+| 5 | 2.7 | | 13 | 10.5 | | 21 | 20.1 |
+| 6 | 3.7 | | **14** | **11.4** | | **22** | **21.2–21.6** (max) |
+| 7 | 4.9 | | 15 | 12.3 | | | |
+
+One DX-LR02 unit (on the `R12` board), firmware V2.3.1, USB 5 V; 2 captures per step,
+spread ≤ 0.05 dB. Steps 0–3 were below the floor at VGA 12 and were taken with LNA 10
+and joined at step 8 (+26.6 dB; step 4 agrees within 0.1 dB). The argument is not dBm:
+from step 4 it runs about 1–2.5 dB below its number (≈ 0.9 dB/step up to 15,
+1.2–1.5 dB/step above), and steps 0–3 repeat the DX-LR03's fold (3 lowest), so the
+two modules most likely share the same firmware table. 22 read 21.6 on the first frame
+after idle and 21.2 at the end of the sweep. The legal profile on a DX-LR02 is
+**step 14** (≤ 11.4 dBm conducted, ≤ 13.4 dBm EIRP with 2 dBi) — not 14, which with
+a 2 dBi antenna is 15.6 dBm EIRP. A DX-LR02 node at `AT+POWE22` (`F00`, `R11`) is
+≈ +21 dBm conducted, the legal profile's limit plus ~9 dB. Not yet measured: the
+Heltec, the Wio-SX1262, and any node on battery.
 
 ### SOS profile — last resort  (v1.26)
 
@@ -2188,7 +2210,9 @@ only live in a superseded file stop being read.
   at 140 mA the setting is what comes out (21.7 dBm at 22). Every RadioLib SX1262
   node shares the call, so every pre-v1.30 range figure and the SOS profile's "module
   maximum" on those nodes were ≈ +13 dBm. The DX-LR03's `AT+POWE` steps are not the
-  vendor's table (saturated from step 7, lowest at step 3, step 16 low). Adds the
+  vendor's table (saturated from step 7, lowest at step 3, step 16 low); the
+  DX-LR02's argument is not dBm (22 → ≈ 21.4, 14 → 11.4, steps 0–3 below 0 dBm, same
+  fold as the LR03), so its legal step is 14. Adds the
   rig, the method, `tools/txpower.py`, the serial bench hooks `p`/`i`/`k`, the
   measured tables, and three MUSTs: `setCurrentLimit(140)` after every `begin()`, the
   legal setting taken from the measured table, and range figures that state the
