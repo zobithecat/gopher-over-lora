@@ -9,7 +9,13 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.29** — _2026-11-03 (§1/§3 **`R11`, a DX-LR02 pure relay**:
+**Protocol version: v1.30** — _2026-11-20 (§2 **Conducted TX power check**: nominal
+is not radiated. The SX1262 nodes on RadioLib were clamped near +13 dBm by a 60 mA PA
+current limit, and the DX-LR03's `AT+POWE` steps are not the vendor's table. A bench
+method with an attenuator and an Airspy, a tool (`tools/txpower.py`), the measured
+tables, and a MUST: `setCurrentLimit(140)` after every `begin()`. No wire change)._
+
+**v1.29** — _2026-11-03 (§1/§3 **`R11`, a DX-LR02 pure relay**:
 class `R` is the role, not the Heltec — an ESP32-C3 SuperMini + DX-LR02 on a solar
 panel, fan code compiled out, grid slot 2 of 3 next to `F00`'s 1. No wire change)._
 
@@ -181,7 +187,7 @@ measurement. `ttl` now counts remaining transmissions on both planes.
 | sync word   | **0x12**             | LoRa "private" (RadioLib maps → 0x1424 on SX126x) |
 | preamble    | **8 symbols**        | |
 | CRC         | **ON** (transmit)    | per frame, **not a flag day** (below). DX-LR02: `AT+CRC1` + restart. Not yet on every node — see §9 |
-| TX power    | **+22 dBm**          | max; a node may lower it |
+| TX power    | **+22 dBm**          | max; a node may lower it. **Measured, not nominal** — RadioLib SX1262 nodes MUST raise the PA current limit or they stop near +13 dBm (§2 Conducted TX power check) |
 | TCXO        | board-specific       | T-Deck 1.6 V; Heltec its own — **not** in lora_rf.h, passed per board |
 
 DX-LR02 `LEVEL = 12 − SF` (`L0=SF12 … L5=SF7`), so **SF9 = LEVEL 3**. The pager
@@ -266,6 +272,144 @@ The table above is the **experiment** profile. Deployment uses the **legal** one
 forwards only — originating TX calls `transmit()` directly. Both are corrected by
 the legal profile. **Regulation outranks doctrine**: no outdoor, high-power or
 continuous operation on the experiment profile.
+
+### Conducted TX power check  (v1.30)
+
+**The power a node is set to is not the power it radiates until someone has measured
+it.** Two measurements on 2026-11-20 found both radio families wrong:
+
+- **Every RadioLib SX1262 node was clamped near +13 dBm.** `SX126x::begin()` (RadioLib
+  6.6 and 7.7) sets the PA over-current limit to **60 mA**, and no firmware raised it.
+  At 60 mA the PA cannot deliver more than about +13 dBm, so `RF_TX_DBM = 22` — and
+  every setting from 14 up — came out at the same level. Every range figure, link margin
+  and "+22 dBm" in this document taken with a T-Deck, Heltec or Wio-SX1262 before this
+  date was really ≈ +13 dBm, and so was the SOS profile's "module maximum".
+- **The DX-LR03's `AT+POWE` steps are not the vendor table.** The PA is saturated from
+  step 7, so 9 → 18 is +1.3 dB, not +3.9 dB; steps 0–3 go *down*, and 3 is the lowest;
+  step 16 is 2.5 dB below its neighbours.
+
+So: every node class is measured once, and again after any change to its radio
+init, module, PA, antenna port or supply.
+
+**Rig.** Antenna port → SMA attenuator **≥ 40 dB** (50 dB used, rated for the node's
+full power) → Airspy Mini. With 50 dB a +28 dBm module puts −22 dBm into the SDR.
+**Never key a node with nothing on its antenna port**, and fit the attenuator before
+power-up. The SDR gain is **manual and fixed** for a whole comparison (LNA 0, mixer 0,
+VGA 12 here); AGC would erase the differences being measured.
+
+**What is measured.** One frame of ≥ 0.75 s at 922.0 MHz (a 100–118 B payload at SF9).
+The burst is found on a 1 ms power envelope, 20 ms are trimmed off each end (PA ramp),
+and the result is the power within **±100 kHz** of the strongest 125 kHz window with
+the noise floor subtracted — so a spur or the SDR's DC spike does not count. Mean of
+**3 captures**. The unit is **dBFS**: relative. Two settings of one radio compare
+directly; an absolute dBm needs a reference.
+
+**Relative → absolute.** Measure a reference radio through the same chain at the same
+gains, at settings where it is linear. An SX1262 with the limit at 140 mA follows its
+own setting 1:1 from 0 to 17 dBm (measured), so `offset = setting − dBFS` there, and
+`dBm = dBFS + offset` for anything else through that chain. The reference's board loss
+from chip to connector (typically 1–2 dB) cannot be separated with this rig, so
+absolute figures are **upper bounds** by that amount.
+
+**Tool: `lora/tools/txpower.py`** (needs `airspy_rx`, numpy, pyserial):
+
+| mode | for | drives the node by |
+|------|-----|--------------------|
+| `sx --dbm 22,17,14,10,5 [--ilim 140]` | an SX1262 node | the bench hooks below |
+| `dx --steps 0-18 [--bridge]` | a DX-LR0x UART modem | `AT+POWE<n>` and a 118 B packet; `--bridge` goes through a node firmware's raw bridge (console `a`, `0x1D` to leave). Restores the step it found |
+| `listen` | anything else | nothing — key the node by hand |
+
+`--ref <offset>` prints dBm beside dBFS. Each line reports the spread of the captures,
+the burst length, the frequency offset, the floor and the sample peak (**`CLIPPING`**
+above 0.7: lower the VGA and redo the whole series).
+
+**Bench hooks (serial, SX1262 firmware).** A firmware that wants `sx` mode exposes
+three console commands. They act until reboot and are never stored:
+
+| command | does | answers |
+|---------|------|---------|
+| `p<dBm>` | `standby()` then `setOutputPower(dBm)` (standby: the SX1262 ignores PA settings outside it) | `[cal] … -> <RadioLib status>` |
+| `i<mA>` | `standby()` then `setCurrentLimit(mA)` | `[cal] … -> <status>` |
+| `k` | queue one frame with a 100 B payload at the current settings | `[cal] test frame queued …` |
+
+**Procedure.**
+
+1. Attenuator on, then power. Note the board, module, antenna port and supply
+   (USB, LiPo, boost) — a saturated PA's output follows its supply.
+2. Pick the SDR gain once: the top setting must not clip, the bottom must stand
+   ≥ 15 dB above the floor.
+3. Sweep every setting the node will use, 3 captures each. A spread above 0.3 dB
+   means something moved (a second frame in the window, the PA warming up — the
+   first burst after a long idle reads up to 0.4 dB high): re-run that setting.
+4. Measure the reference through the same chain and gains; derive `--ref`.
+5. Write the table into this section with the date.
+
+**Pass for an SX1262 node:** setting 22 reads **≈ 8 dB above setting 14** (±1 dB).
+A difference near 0 is the current-limit clamp.
+
+**Rules, all MUST:**
+
+- **A RadioLib SX126x node calls `setCurrentLimit(140)` after every `begin()`** —
+  boot, re-init, profile switch, return from deep sleep — because each `begin()`
+  puts it back to 60 mA. 140 mA is the SX1262's own reset default (register
+  `0x08E7` = `0x38`) and what the +22 dBm PA configuration needs. A node on another
+  driver reads `0x08E7` once after its TX config and records the value.
+- **The legal profile's setting is chosen from the measured table**, not from the
+  nominal one: EIRP = measured conducted dBm + antenna gain ≤ 14 dBm.
+- **A range or link-margin figure records the measured output it was taken at.**
+
+**Measured — 2026-11-20** (50 dB + Airspy Mini, LNA 0 / mixer 0 / VGA 12, 922.0 MHz;
+dBm on the scale of the T-Deck's own setting, offset +51.3 dB, i.e. upper bounds):
+
+| T-Deck SX1262 setting | 60 mA (before) | 140 mA |
+|---|---|---|
+| 5 dBm | 5.0 | 4.9 |
+| 10 dBm | 10.1 | 10.2 |
+| 12 dBm | 12.1 | — |
+| 14 dBm | 12.8 | 13.7 |
+| 17 dBm | 12.8 | 16.8 |
+| 20 dBm | — | 20.2 |
+| 22 dBm | 13.1 | 21.7 |
+
+| DX-LR03-900T30D `AT+POWE` | dBm | vendor | | `AT+POWE` | dBm | vendor |
+|---|---|---|---|---|---|---|
+| 0 | 14.5 | — | | 10 | 27.2 | 24.29 |
+| 1 | 13.9 | — | | 11 | 27.4 | 24.82 |
+| 2 | 12.8 | — | | 12 | 27.6 | 25.16 |
+| **3** | **11.7** (lowest) | — | | 13 | 27.7 | 25.37 |
+| 4 | 20.0 | — | | 14 | 27.8 | 25.59 |
+| 5 | 21.3 | — | | 15 | 27.9 | 25.81 |
+| 6 | 23.4 | — | | **16** | **25.4** (anomaly) | 25.76 |
+| 7 | 26.2 | — | | 17 | 28.2 | 26.07 |
+| 8 | 26.6 | — | | **18** | **28.3** (max) | 26.82 |
+| 9 | 27.0 | 22.95 | | | | |
+
+One DX-LR03 unit, firmware V2.3.3, USB 5 V. Steps differ by ≤ 0.1 dB between
+captures. The legal profile on a DX-LR03 is **step 3** (≤ 11.7 dBm conducted,
+so ≤ 13.7 dBm EIRP with a 2 dBi antenna); avoid step 16.
+
+| DX-LR02 `AT+POWE` | dBm | | `AT+POWE` | dBm | | `AT+POWE` | dBm |
+|---|---|---|---|---|---|---|---|
+| 0 | −2.1 | | 8 | 5.8 | | 16 | 13.6 |
+| 1 | −2.2 | | 9 | 6.9 | | 17 | 14.9 |
+| 2 | −2.7 | | 10 | 7.8 | | 18 | 16.4 |
+| **3** | **−3.4** (lowest) | | 11 | 8.6 | | 19 | 17.7 |
+| 4 | 2.0 | | 12 | 9.5 | | 20 | 18.9 |
+| 5 | 2.7 | | 13 | 10.5 | | 21 | 20.1 |
+| 6 | 3.7 | | **14** | **11.4** | | **22** | **21.2–21.6** (max) |
+| 7 | 4.9 | | 15 | 12.3 | | | |
+
+One DX-LR02 unit (on the `R12` board), firmware V2.3.1, USB 5 V; 2 captures per step,
+spread ≤ 0.05 dB. Steps 0–3 were below the floor at VGA 12 and were taken with LNA 10
+and joined at step 8 (+26.6 dB; step 4 agrees within 0.1 dB). The argument is not dBm:
+from step 4 it runs about 1–2.5 dB below its number (≈ 0.9 dB/step up to 15,
+1.2–1.5 dB/step above), and steps 0–3 repeat the DX-LR03's fold (3 lowest), so the
+two modules most likely share the same firmware table. 22 read 21.6 on the first frame
+after idle and 21.2 at the end of the sweep. The legal profile on a DX-LR02 is
+**step 14** (≤ 11.4 dBm conducted, ≤ 13.4 dBm EIRP with 2 dBi) — not 14, which with
+a 2 dBi antenna is 15.6 dBm EIRP. A DX-LR02 node at `AT+POWE22` (`F00`, `R11`) is
+≈ +21 dBm conducted, the legal profile's limit plus ~9 dB. Not yet measured: the
+Heltec, the Wio-SX1262, and any node on battery.
 
 ### SOS profile — last resort  (v1.26)
 
@@ -2020,6 +2164,7 @@ skipped, and its first hop was at −107 dBm.
 | envelope / TTL / dedup | `src/relay.h` (all 3 repos) | reflash all |
 | message formats / timing | endpoint TX/RX (`t-deck-os/src/main.cpp`, `pager-lora-qwerty/lora.cpp`) | reflash the endpoints |
 | relay behavior | `heltec-relay/src/main.cpp` | reflash relays |
+| TX power / radio init (PA current limit, power setting) | each node's radio init | reflash, then re-measure (§2 Conducted TX power check) |
 | news / system frames the router sends or answers (`!GA`/`!GH`/`!GD`, `!GQ`/`!GL`) | `BLE_6_lora_combo/edge-router/edged.py` | restart the daemon — no flashing |
 
 Repos: **t-deck-os** (GitHub), **pager-lora-qwerty** (local), **heltec-relay**
@@ -2059,6 +2204,20 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.30 · 2026-11-20** — **§2 Conducted TX power check.** Measured on the bench
+  (node → 50 dB → Airspy Mini): the T-Deck put out ≈ +13 dBm at settings 14, 17 and
+  22 alike, because RadioLib's `begin()` leaves the SX1262 PA current limit at 60 mA;
+  at 140 mA the setting is what comes out (21.7 dBm at 22). Every RadioLib SX1262
+  node shares the call, so every pre-v1.30 range figure and the SOS profile's "module
+  maximum" on those nodes were ≈ +13 dBm. The DX-LR03's `AT+POWE` steps are not the
+  vendor's table (saturated from step 7, lowest at step 3, step 16 low); the
+  DX-LR02's argument is not dBm (22 → ≈ 21.4, 14 → 11.4, steps 0–3 below 0 dBm, same
+  fold as the LR03), so its legal step is 14. Adds the
+  rig, the method, `tools/txpower.py`, the serial bench hooks `p`/`i`/`k`, the
+  measured tables, and three MUSTs: `setCurrentLimit(140)` after every `begin()`, the
+  legal setting taken from the measured table, and range figures that state the
+  measured output. Fixes: t-deck-os #2, pager-lora-seeeed #1, heltec-relay
+  (local branch). No wire change: minor.
 - **v1.29 · 2026-11-03** — **§1/§3 `R11`, a DX-LR02 pure relay.** The old second
   `F00`-class board (`F01`) is now a solar-powered class-`R` relay: the same
   lora-fan-control firmware built with `NODE_UNIT=1`, fan, buzzer, OTA, chat and
