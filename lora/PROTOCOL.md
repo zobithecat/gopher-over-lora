@@ -1212,8 +1212,8 @@ positions from the raw distances with that model applied once. Until now the tag
 itself corrected with BLE_LINK `CSCAL`, a single offset that knows nothing of the
 anchor it meets next, and the track-tag image has no BLE mesh to receive a table
 over. This frame hands each tag its own model over the bearer every tag has, so
-the distance the tag shows (proximity LED, its `!CS` line) is the number the router
-is using.
+the distance the tag shows (screen, proximity LED, `t:"cs"` to the phone) is the
+number the router is using.
 
 ```
 !CAL\t<tag|*>\t<rev>\t<k>\t<anchor>:<cm>[\t<anchor>:<cm>…]
@@ -1221,7 +1221,7 @@ is using.
 
 | field | meaning |
 |-------|---------|
-| *(router)* | the envelope `src` — an `E`-class router (§3). No field needed; the envelope keeps the origin across hops (§4) |
+| *(router)* | the envelope `src` — **the routing id of the LoRa board the router transmits through** (`P10` for the reference edge router, §1), not an `E`-class id: `edged.py` sends via its anchor board. No field needed; the envelope keeps the origin across hops (§4), and "same router" below is this `src` string |
 | `tag` | routing id (§3) of the one tag this line calibrates, or **`*`** — the default for a tag that holds no line under its own id. A tag's own line always wins over `*`; the two are stored apart, so a `*` line never overwrites a tag's own entries and a later own line supersedes `*` at once |
 | `rev` | revision of the router's table **for that `tag`** (`*` has its own): base36, 1–4 chars, a **monotonic counter persisted across the router's reboots** (the `!GA` `seq` discipline, §5). It orders entries; it is not a checksum |
 | `k` | the scale, × 1000 as an integer (`1000` = 1.0); outside `500 … 2000` the **whole line drops**. It is a per-tag value and is **repeated identically on every line of one `rev`** — a tag with more anchors than one line holds gets several lines, each a complete, independently usable fragment |
@@ -1252,7 +1252,11 @@ extension is a new type, not a new column.
   (one calibration authority per building: the one heard most recently). An
   entry is **never cleared by its absence from a line**, because the lines of one
   `rev` arrive separately and some are lost: **to retire an anchor the router sends
-  it with `0`**, and it keeps sending every anchor it has fitted in every period.
+  the entry as `k = 1000` with `cm = 0`**, and a receiver that sees that exact pair
+  **deletes** the entry — the anchor falls back to `CSCAL` below. The router keeps
+  sending the retired entry for a day, and every anchor it has fitted in every
+  period. `k ≠ 1000` with `cm = 0` is **a valid model, not a retirement**: a tag
+  whose only bias is a scale has exactly that shape.
   A tag applies only lines whose `tag` is its own id or `*`; it stores nothing
   from another tag's line.
 - **Apply, on the tag, to `ifft` and the phase-slope estimate; `rtt` untouched:**
@@ -1267,12 +1271,16 @@ extension is a new type, not a new column.
   **Not both.** The per-tag model already contains the tag's own bias, so adding
   `CSCAL` on top double-corrects; `CSCAL` is the fallback for anchors the router
   has not fitted (BLE_LINK v1.3 row updated to say so).
-- **The edge solves from `raw`; `!CAL` is for the tag's own display.** The router
-  applies its model once, to the raw distances it collects; the corrected `ifft`
-  on the tag drives the proximity LED and the tag's `!CS` line only, and `t:"cs"`
-  `raw` is never touched, so the viewer and `edged.py` re-solve from raw. Without
-  this sentence every implementation drifts into correcting twice — once on the
-  tag, once on the edge — and the two ends disagree by exactly the table.
+- **The edge solves from `raw`; `!CAL` is for what the tag shows a person.** The
+  router applies its model once, to the distances it collects. So the corrected
+  value drives **only the tag's screen, its proximity LED, and the `ifft` /
+  phase-slope it sends the phone in `t:"cs"`** (`raw` there is never touched, so
+  the viewer re-solves). **Every distance line that goes up to the router —
+  LoRa `!CS`, `!CSA`, the mesh `CSR` — stays `raw − cscal_cm`, exactly as before
+  v1.32**: those lines carry no `raw` field, the router cannot undo a correction
+  it cannot see, and it applies its own model to them. Without this split every
+  implementation drifts into correcting twice — once on the tag, once on the edge
+  — and the two ends disagree by exactly the table.
 - **Never in chat; unknown to pre-v1.32 nodes, which drop it** (§5 unknown type).
   No envelope change.
 
@@ -2157,9 +2165,14 @@ only live in a superseded file stop being read.
   `cm` offsets, intercept folded in — under the tag's id or `*` as the default,
   with a persisted monotonic `rev`, ≤ 60 B, several lines per table, ttl 3 every
   600 s and once on change. Tags store per `(tag-or-*, anchor)` keyed by `rev`,
-  retire an anchor only on an explicit `0`, use the table *instead of* their own
-  `CSCAL` for anchors it covers, and leave `rtt` and `t:"cs"` `raw` alone; the edge
-  solves from raw and applies its model once. Bench 2026-12-09, same spot ≈ 1 m
+  retire an anchor only on an explicit `k = 1000, cm = 0`, use the table *instead
+  of* their own `CSCAL` for anchors it covers — on the screen, the proximity LED
+  and `t:"cs"` to the phone only; `!CS`/`!CSA`/mesh `CSR` to the router stay
+  `raw − CSCAL` — and leave `rtt` and `t:"cs"` `raw` alone; the edge solves from
+  what it collects and applies its model once. Envelope `src` is the router's
+  LoRa board id (`P10`), not an `E` id. *(Errata 2026-12-09, after the first two
+  receiver implementations: the merged text said `!CS` was corrected and `0` alone
+  retired.)* Bench 2026-12-09, same spot ≈ 1 m
   true: dual tag 1.2–1.4 m, track tag ≈ 1.8 m — per-anchor alone cannot serve
   both. Over LoRa because the track-tag image has no BLE mesh. Minor; numbered
   after #38/#39.
