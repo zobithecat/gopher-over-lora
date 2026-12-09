@@ -9,7 +9,11 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.29** — _2026-11-03 (§1/§3 **`R11`, a DX-LR02 pure relay**:
+**Protocol version: v1.32** — _2026-12-09 (§5 **CS calibration plane `!CAL`**: the
+edge router broadcasts per-anchor Channel Sounding distance offsets so every tag
+and the router subtract the same bias; numbered after #38 v1.30 and #39 v1.31)._
+
+**v1.29** — _2026-11-03 (§1/§3 **`R11`, a DX-LR02 pure relay**:
 class `R` is the role, not the Heltec — an ESP32-C3 SuperMini + DX-LR02 on a solar
 panel, fan code compiled out, grid slot 2 of 3 next to `F00`'s 1. No wire change)._
 
@@ -527,6 +531,8 @@ doesn't know a new system type simply never shows it.
 !POS\t<id>\t<lat>\t<lon>\t<acc_m>\t<src>\t<age_s>\t<floor>
                                           ← position report (v1.24 — see below)
 !TM\t<id>\t<epoch_s>\t<src>\t<age_s>\t<tz>  ← time report (v1.25 — see below)
+!CAL\t<mode>\t<rev>\t<anchor>:<cm>[\t<anchor>:<cm>…]
+                                          ← CS calibration set, router → tags (v1.32 — see below)
 !TX\t<run>\t<seq>\t<ts>\t<lat>\t<lon>\t<pwr>  ← field-test probe (v1.26 — see below)
 !EM\t<id>\t<profile>\t<switch_in_s>\t<hold_min>
                                           ← PHY profile switch announce (v1.26 — §2 SOS)
@@ -1192,6 +1198,78 @@ Reference: the T-Deck already accepts `T<epoch>` from the phone and writes an
 `BLE_6_lora_combo-seeeed` and `BLE_6_lora_combo` take the clock from the phone
 (`TIME` verb) and beacon it; `v-mesh-coordinator` sets it on connect and shows
 each node's clock and age.
+
+### CS calibration plane — `!CAL`  (v1.32)
+
+Channel Sounding distance reads long indoors, and most of the bias sits on the
+anchor — its antenna, its mounting, the wall behind it — so it differs per anchor
+and is the same for every tag that ranges against it. Measured 2026-12-09 at a true
+≈ 1 m: dual mode (PBR + RTT) 1.2–1.4 m, track mode (PBR only, 2M PHY) ≈ 1.8 m.
+Until now each node corrected itself with BLE_LINK `CSCAL`, which cannot know the
+anchor it will meet next, and the track-tag image has no BLE mesh to receive a
+room table over. The edge router knows the anchor coordinates and solves the tag
+positions, so it is the one node that can compute the offsets; this frame is how it
+hands them to every tag, over the bearer every tag has. The value the router
+subtracts and the value a tag subtracts (proximity LED, `t:"cs"` `ifft`) are then
+the same number.
+
+```
+!CAL\t<mode>\t<rev>\t<anchor>:<cm>[\t<anchor>:<cm>…]
+```
+
+| field | meaning |
+|-------|---------|
+| *(router)* | the envelope `src` — an `E`-class router (§3). No field needed; the envelope keeps the origin across hops (§4) |
+| `mode` | one letter, the CS measurement mode the set is for: `T` = track (PBR only, persistent link), `D` = visit (dual, initiator, PBR + RTT). The bias differs per mode, so the sets are separate. **An unknown letter drops the line** — a later mode is a new letter, not a new frame |
+| `rev` | revision of the router's calibration table for that `mode`: base36, 1–4 chars, a **monotonic counter persisted across the router's reboots** (the `!GA` `seq` discipline, §5). It orders entries; it is not a checksum |
+| `anchor:cm` | one entry per anchor: its routing id (§3, `[A-Z][0-9A-F]{2}`), a colon, and the offset in centimetres to **subtract** from a distance measured against that anchor — signed decimal integer, `-2000 … 2000`. One line carries as many as the 60 B budget allows (four is ≈ 43 B); a table with more anchors goes out as **several lines of the same `rev`**, each a complete, independently usable fragment. A malformed entry is skipped; the rest of the line is kept |
+
+Worst case 60 B by construction. New fields cannot go on the end — the entries are
+the tail — so any extension is a new `mode` letter or a new type.
+
+**Rules, all MUST:**
+
+- **L1, beacon-class under §8a, ttl = `RELAY_TTL_MESH` (3).** Cadence **600 s +
+  0–10 s jitter per line**, plus the whole table once within 60 s of a value
+  changing (the §8a one-off cap). Never below 300 s. Cost: a 60 B line with the
+  envelope is ≈ 0.43 s at SF9, 1.3 s at ttl 3 — 0.2 % of the channel per line per
+  period; a router with two modes and two lines each spends under 1 %.
+- **Only a router that has solved positions sends.** An offset the router has not
+  measured is not sent as 0 — it is not sent. A router that knows nothing says
+  nothing (the `!TM` rule).
+- **Receivers store per `(mode, anchor)`, with the `rev` that wrote the entry.**
+  An entry is overwritten by the same router at a **higher** `rev`, never by an
+  equal or lower one — that is the flash-write saving: a tag that already holds
+  this anchor at this `rev` writes nothing — and always by a *different* router
+  (there is one calibration authority per building, and the one heard most
+  recently is it). An entry is never cleared by its absence from a line, because
+  lines of one `rev` arrive separately and some are lost: **to retire an anchor the
+  router sends it with `0`**, and it keeps sending every anchor it knows in every
+  period. An anchor with no stored entry is 0.
+- **Apply order, so nothing is subtracted twice:**
+
+  ```
+  d_anchor = raw − anchor_cm[mode][peer]          # this frame; 0 if no entry
+  d        = d_anchor − cscal_cm                  # the node's own BLE_LINK CSCAL offset
+  ```
+
+  to `ifft` and the phase-slope estimate alike; **`rtt` is left untouched** (its
+  bias is not the antenna's). `CSCAL` (BLE_LINK v1.3) is therefore measured on
+  `d_anchor`, not on `raw`: a node calibrated against anchor X before X's `!CAL`
+  entry existed has X's bias baked into `cscal_cm`, and the first `!CAL` it
+  receives will over-correct by that amount until it re-runs `CSCAL`. Firmware
+  SHOULD say so (`t:"cfg"` on the first table received while `cs_cal_cm ≠ 0`).
+- **`t:"cs"` `raw` is never touched.** The viewer and `edged.py` re-solve from raw;
+  the corrected value is for the tag's own display and proximity logic.
+- **Never in chat; unknown to pre-v1.32 nodes, which drop it** (§5 unknown type).
+  No envelope change.
+
+**Accepted risk (DOCTRINE D5).** Unauthenticated: a forged `!CAL` can push every
+tag's displayed distance by up to ±20 m per anchor. The range clamp is the bound,
+and the frame drives a display and a proximity LED, not an actuator or an alert.
+
+Sender: `BLE_6_lora_combo/edge-router/edged.py`. Receivers: `BLE_6_lora_combo-seeeed`
+(track tags, the image with no mesh) and the `BLE_6_lora_combo` anchors.
 
 ### Field-test probe — `!TX`  (v1.26)
 
@@ -2059,6 +2137,14 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.32 · 2026-12-09** — **§5 CS calibration plane `!CAL`.** The edge router
+  broadcasts per-anchor Channel Sounding distance offsets (`mode` T/D, monotonic
+  `rev`, `anchor:cm` entries, ≤ 60 B, several lines per table) at ttl 3 every
+  600 s and once on change; tags store per `(mode, anchor)` keyed by `rev`, retire
+  an anchor only on an explicit `0`, apply the anchor offset before their own
+  `CSCAL`, and leave `rtt` and `t:"cs"` `raw` alone. Bench 2026-12-09: ≈ 1 m true
+  read 1.2–1.4 m dual / ≈ 1.8 m track, the bias mostly the anchor's. Over LoRa
+  because the track-tag image has no BLE mesh. Minor; numbered after #38/#39.
 - **v1.29 · 2026-11-03** — **§1/§3 `R11`, a DX-LR02 pure relay.** The old second
   `F00`-class board (`F01`) is now a solar-powered class-`R` relay: the same
   lora-fan-control firmware built with `NODE_UNIT=1`, fan, buzzer, OTA, chat and
