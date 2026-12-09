@@ -9,7 +9,13 @@ Source of truth in code: **`src/lora_rf.h`** (PHY) and **`src/relay.h`** (envelo
 dedup) — both copied **byte-identical** into all three repos. Change PHY/envelope
 only there, then reflash every node (and re-AT the DX-LR02 if SF/CR/freq change).
 
-**Protocol version: v1.30** — _2026-11-20 (§2 **Conducted TX power check**: nominal
+**Protocol version: v1.31** — _2026-12-09 (§5 **`!TM` from the host's NTP**: an
+anchor wired to an edge-router Pi takes its clock from the Pi (`time <epoch> N`,
+hourly, only while the Pi is NTP-synced) instead of waiting for a phone, and a
+direct clock (`G`/`N`) beacons every 300 s instead of 600 s. Receive-only `!TM`
+nodes are conforming. No wire change)._
+
+**v1.30** — _2026-11-20 (§2 **Conducted TX power check**: nominal
 is not radiated. The SX1262 nodes on RadioLib were clamped near +13 dBm by a 60 mA PA
 current limit, and the DX-LR03's `AT+POWE` steps are not the vendor's table. A bench
 method with an attenuator and an Airspy, a tool (`tools/txpower.py`), the measured
@@ -1313,10 +1319,14 @@ Worst case ≈ 32 B. New fields go on the **end** only.
   the nodes that have nothing, including the ones behind a relay.
 - **Only a node with a set clock sends.** `src = -` is a valid *receive* state,
   never a transmit one: a node that knows nothing says nothing.
-- **Cadence 600 s + 0–10 s jitter**, plus one on demand (a phone just set the
-  clock, a GNSS fix just came in), capped at 60 s under §8a. Never below 300 s:
-  a second's resolution does not need more, and this is airtime every node
-  spends.
+- **Cadence by source (v1.31): 300 s + 0–10 s jitter while the clock is direct
+  and disciplined (`G`, `N`), 600 s + 0–10 s for `P` and `R`**, plus one on demand
+  (a phone or host just set the clock, a GNSS fix just came in), capped at 60 s
+  under §8a. Never below 300 s: a second's resolution does not need more, and this
+  is airtime every node spends. The faster rate is for the few nodes that *are*
+  the mesh's time — a router or anchor whose host keeps NTP (below) — so a node
+  that boots, or walks into range, has the time within five minutes; copies (`R`)
+  and phone-set clocks (`P`) stay at 600 s.
 - **Receivers adopt by quality, never by recency.** `G` > `N` > `P` > `R`; equal
   quality adopts only if the offered `age_s` is smaller than the receiver's own.
   A node that adopts re-reports as `src = R` with **`age_s` inherited**: the
@@ -1330,12 +1340,39 @@ Worst case ≈ 32 B. New fields go on the **end** only.
   (DOCTRINE D5): it sets log timestamps and `age_s` arithmetic, not expiries
   that gate behaviour. `!AL`'s `exp` stays "minutes from transmission" (§5) exactly so
   that it needs no clock.
+- **Receive-only is allowed (v1.31).** Adopting does not oblige a node to
+  re-report. A node that only stamps its own logs and BLE `st.time` with the
+  adopted clock (`src = R`, age inherited) and never sends `!TM` is conforming —
+  every `!TM` already travels at ttl 3, so a copy adds airtime, not reach.
+
+**Host clock (v1.31).** A node wired to a host that keeps NTP — the edge router's
+Pi behind an anchor — MUST take its clock from that host and not wait for a phone.
+Before v1.31 the anchor's clock came only from a phone's `TIME` verb, lived in RAM,
+and was gone at every reboot: the router that is on all day, next to a machine that
+knows the time, sent no `!TM` until somebody walked up with a phone.
+
+- **Node:** a serial command `time <epoch_s> [G|N|P]` (on the Zephyr shell:
+  `pager time …`) sets the clock with that source, default `N`, age 0, and triggers
+  the on-demand beacon. Values outside 2024-01-01 … 2100-01-01 are refused. Without
+  arguments it prints `epoch src age`, or `-` when unset.
+- **Sources rank the same way locally as on air.** A phone's `TIME` (`P`) does not
+  replace an `N` clock whose age is below 7200 s (two host periods); a host set
+  (`N`) always replaces a `P`.
+- **Host:** sends `time <epoch_s> N` once the serial link is up, again whenever it
+  sees the node boot (the clock is RAM), and every **3600 s**. It sends **only while
+  its own clock is synchronised** (`timedatectl` *System clock synchronized: yes*, or
+  chrony in sync) — a host that does not know the time says nothing, exactly like a
+  node. `age_s` is therefore ≤ 3600 for a healthy host and grows without bound
+  if the host loses NTP, which receivers see.
 
 Reference: the T-Deck already accepts `T<epoch>` from the phone and writes an
 `rtc` row to its log; this frame is that row for the whole mesh.
 `BLE_6_lora_combo-seeeed` and `BLE_6_lora_combo` take the clock from the phone
 (`TIME` verb) and beacon it; `v-mesh-coordinator` sets it on connect and shows
-each node's clock and age.
+each node's clock and age. Host clock (v1.31): `BLE_6_lora_combo` (`pager time`)
+and its `edge-router/edged.py` (the push) — pending. Receive-only (v1.31):
+`lora-fan-control` (`F00`, `R11`, `R12`, `L01`/`L02`) adopts, prints it in `?`,
+stamps `[CHAT]` log lines and fills BLE `st.time`.
 
 ### Field-test probe — `!TX`  (v1.26)
 
@@ -2204,6 +2241,16 @@ only live in a superseded file stop being read.
 
 ## 12. Changelog
 
+- **v1.31 · 2026-12-09** — **§5 Time plane: host clock and a 300 s cadence.**
+  `P10` (anchor, Pi edge router beside it) sent no `!TM` after a reboot until a phone
+  connected — its clock came only from the BLE `TIME` verb and lived in RAM — while
+  the Pi next to it had NTP all along. Now: a node takes `time <epoch_s> [G|N|P]`
+  over serial (`pager time` on Zephyr), the host pushes `N` on link-up, on every
+  node boot and hourly, only while it is itself synchronised; a phone's `P` does
+  not overwrite an `N` younger than 7200 s. A direct clock (`G`/`N`) beacons every
+  300 s + jitter (was 600 s for all); `P`/`R` stay 600 s. Adopting without
+  re-reporting is declared conforming; `lora-fan-control` does exactly that.
+  No wire change: minor.
 - **v1.30 · 2026-11-20** — **§2 Conducted TX power check.** Measured on the bench
   (node → 50 dB → Airspy Mini): the T-Deck put out ≈ +13 dBm at settings 14, 17 and
   22 alike, because RadioLib's `begin()` leaves the SX1262 PA current limit at 60 mA;
